@@ -20,41 +20,44 @@
 
 ## Why Vaelis
 
-Playing a PS5, Switch, or Xbox over a USB HDMI capture card on a high-DPI Mac display usually forces an unpleasant compromise: either accept 30/60 FPS raw capture, use viewers built on Apple's low-latency `VTFrameProcessor` that downscale interpolation to **1080p** (visibly soft on a 5K screen), or split the image into tiles at the cost of **70–90 ms of latency** and visible seam artifacts.
+Playing a PS5, Switch, or Xbox over a USB HDMI capture card on a high-DPI Mac display commonly faces two limitations:
 
-**Vaelis** is designed from the ground up for **native 4K sharpness, low latency, and 5K XDR presentation** on high-bandwidth Apple Silicon Macs:
+- **Sharpness vs. latency**: Viewers built on Apple's low-latency `VTFrameProcessor` cap interpolation at **1080p** (noticeably soft on a 5K screen), while splitting frames into tiles to work around the cap adds **70–90 ms of latency** and visible seam artifacts.
+- **Underused XDR display headroom**: Most USB HDMI capture cards on macOS output only **8-bit SDR** without HDR capture support. On an Apple Studio Display XDR or MacBook Pro Liquid Retina XDR screen, standard capture viewers display only SDR brightness, leaving the panel's extended highlight headroom unused.
 
-- **Native 4K pixel fidelity**: Optical flow (RIFE v4.26) runs on a reduced grid, while backward pixel warping, occlusion blending, and HUD protection execute directly on **full 3840×2160 Metal 4 textures**. Static details never take a blurry round trip through 1080p.
-- **ANE + Metal 4 heterogeneous engine**: All 117/117 pure-convolution flow layers are split into six Core ML subgraphs targeting the Apple Neural Engine, leaving Metal 4 GPU cores free for lightweight feature warps, 4K pixel synthesis, and 5K FP16 display rendering.
-- **5K XDR-first rendering**: One-step scaling straight to physical drawable pixels (up to `5120×2880` on Studio Display XDR) via `Lanczos3-AR` or `MTLFXSpatialScaler`, end-to-end 16-bit FP16 precision, and calibrated EDR Inverse Tone Mapping.
-- **Zero silent degradation**: Vaelis never secretly downscales capture resolution, swaps USB transports, or hides dropped slots. Every active format, backend, scaler path, and drop counter is surfaced transparently in Settings, the HUD, and logs.
+**Vaelis** is an open-source native macOS application designed for high-bandwidth Apple Silicon Macs and 5K / XDR displays, focusing on **native 4K sharpness, low-latency frame generation, and XDR highlight mapping**:
 
-| Approach | Interpolation Resolution | Added Architecture Overhead | Sharpness on 5K Display |
-|---|---|---|---|
-| System `VTFrameProcessor` viewers (ConsoleLink, Kadr, etc.) | Hard-capped at 1080p | Low | Visibly soft; 4K details blurred through 1080p |
-| Tiled `VideoToolbox` workarounds | Up to ~3200×1800 across 4–9 tiles | High (~70–90 ms) + tile seams | Sharper than 1080p, uneven along tile borders |
-| **Vaelis (ANE + Metal 4 Hybrid)** | **Reduced-scale flow + native 4K Metal warp** | **Single-pass native warp, zero tiling** | **Native 4K sharpness + direct 5K FP16 scaling** |
+- **Native 4K pixel fidelity**: Optical flow (RIFE v4.26) runs on a reduced grid, while backward pixel warping, occlusion blending, and HUD protection execute directly on **full 3840×2160 Metal 4 textures**. Static details stay at native 4K without downscaling through 1080p.
+- **ANE + Metal 4 heterogeneous engine**: All 117/117 pure-convolution flow layers are split into six Core ML subgraphs targeting the Apple Neural Engine, leaving Metal 4 GPU cores available for lightweight feature warps, 4K pixel synthesis, and 5K FP16 display rendering.
+- **SDR-to-XDR highlight expansion (Calibrated EDR)**: An end-to-end 16-bit FP16 Extended Dynamic Range pipeline maps SDR input into the display's real-time XDR headroom via Inverse Tone Mapping, keeping shadows, midtones, and skin tones stable while lifting sunlight, neon, fire, and specular highlights for a clearer, higher-contrast presentation on XDR displays.
+- **Direct 5K scaling and explicit pipeline control**: Scales in one step straight to physical drawable pixels (up to `5120×2880`) via `Lanczos3-AR` or `MTLFXSpatialScaler`. Capture resolution, USB transport, scaler path, and drop counters run as configured and are reported live in Settings, the HUD, and telemetry logs.
+
+| Approach | Interpolation Resolution | Added Overhead | 5K Sharpness | XDR / Dynamic Range |
+|---|---|---|---|---|
+| System `VTFrameProcessor` viewers (ConsoleLink, Kadr, etc.) | Capped at 1080p | Low | Soft on 5K; 4K details downscaled through 1080p | SDR output only |
+| Tiled `VideoToolbox` workarounds | Up to ~3200×1800 across 4–9 tiles | High (~70–90 ms) + tile seams | Sharper than 1080p, uneven along tile borders | SDR output only |
+| **Vaelis (ANE + Metal 4 Hybrid)** | **Reduced-scale flow + native 4K Metal warp** | **Single-pass native warp, no tiling** | **Native 4K sharpness + direct 5K FP16 scaling** | **Calibrated FP16 SDR → XDR Inverse Tone Mapping** |
 
 ---
 
 ## Built for High-Performance Hardware
 
-Real-time **4K native-resolution optical-flow warping + 5K FP16 display composition** (especially **4K 60→120 FPS** inside a 16.67 ms inter-frame window) is deliberately engineered to take advantage of **high-bandwidth Apple Silicon**.
+Real-time **4K native-resolution optical-flow warping + 5K FP16 display composition** (especially **4K 60→120 FPS** within a 16.67 ms inter-frame window) relies on high unified memory bandwidth and substantial GPU and ANE throughput. Vaelis defines presets across Apple Silicon tiers accordingly:
 
 ### Hardware tiers & presets
 
 | Hardware Tier | Recommended Preset | Expected Capability |
 |---|---|---|
-| **M-series Pro / Max / Ultra** *(200–800 GB/s memory bandwidth, 16–80 GPU cores)* | **Pro / Max / Ultra — 4K** *(default: `ane-hybrid` at `0.375×`)* | Designed for full **4K 30→60/90/120** and **4K 60→120** native-warp playback onto 5K / 120 Hz displays. Current benchmarks below are measured on **Apple M4 Max** (40-core GPU) with **Studio Display XDR** and **AVerMedia Live Gamer ULTRA 2.1 (GC553G2)**. |
+| **M-series Pro / Max / Ultra** *(200–800 GB/s memory bandwidth, 16–80 GPU cores)* | **Pro / Max / Ultra — 4K** *(default: `ane-hybrid` at `0.375×`)* | Target tier for **4K 30→60/90/120** and **4K 60→120** native-warp playback onto 5K / 120 Hz displays. Benchmarks below were measured on **Apple M4 Max** (40-core GPU) with **Studio Display XDR** and **AVerMedia Live Gamer ULTRA 2.1 (GC553G2)**. |
 | **Mid-tier / Bandwidth-balanced** | **High frame rate — 1440p** | Uses `2560×1440` raw `420v` capture with a dedicated 1440p model for high-frame-rate 120 Hz pacing without MJPEG compression. |
-| **Base M1 / M2 / M3 / M4** *(7–10 GPU cores, ~100–120 GB/s)* | **Lightweight — 1080p** | Conservative starting point for base chips (1080p raw passthrough). Vaelis does **not** promise dropped-free 4K native interpolation on base M-series silicon. |
-| **Latency-critical play** *(fighting / rhythm / competitive FPS)* | **4K passthrough** | Disables optical flow and interpolation lookahead entirely; keeps zero-copy 4K capture, 5K scaling, optional EDR, and minimal audio delay. |
+| **Base M1 / M2 / M3 / M4** *(7–10 GPU cores, ~100–120 GB/s)* | **Lightweight — 1080p** | Recommended starting preset (1080p raw passthrough); given their memory bandwidth and GPU core count, base chips are better suited to 1080p passthrough or lighter capture resolutions. |
+| **Low-latency priority** *(fighting / rhythm / competitive FPS)* | **4K passthrough** | Disables optical flow and interpolation lookahead, keeping zero-copy 4K capture, 5K scaling, optional EDR, and low-latency audio passthrough. |
 
-### Platform & capture boundaries
+### Platform & capture scope
 
-- **Apple Silicon native only**: Pure `arm64` Swift + Metal 4 + Core ML + AVFoundation + CoreAudio on **macOS 27+**. Zero Rosetta 2, Electron, or external runtime dependencies.
-- **8-bit SDR capture vs. EDR Auto-HDR**: On macOS, USB UVC capture cards (including GC553G2) expose **8-bit SDR (`420v` / `yuvs`)** only—no native 10-bit HDR10 stream is exposed by the hardware driver. Vaelis's *EDR Auto-HDR* applies **Inverse Tone Mapping** to lift SDR highlights into an XDR display's extended headroom; it does not decode console HDR10 metadata.
-- **GC553G2 4K60 transport reality**: On the 10 Gbps GC553G2, both uncompressed raw and macOS-decoded Motion JPEG advertise as `3840×2160 @ 60 Hz (420v)`. In live testing, raw delivers roughly **37–38 FPS**, while explicit **`mjpeg/dmb1`** sustains full **60.0 FPS** (lossy, paired with Vaelis's GPU MJPEG restoration). Choose whichever trade-off you prefer in **Settings → Capture**; Vaelis never switches transports behind your back.
+- **Apple Silicon native**: Pure `arm64` Swift, Metal 4, Core ML, AVFoundation, and CoreAudio on **macOS 27+**, with no Rosetta 2, Electron, or external runtime dependencies.
+- **8-bit SDR capture and EDR mapping**: On macOS, USB UVC capture cards (including GC553G2) expose **8-bit SDR (`420v` / `yuvs`)** streams. *EDR Auto-HDR* applies calibrated **Inverse Tone Mapping** to that SDR input to expand highlights on compatible XDR displays.
+- **GC553G2 4K60 transport trade-off**: On the 10 Gbps GC553G2, both uncompressed raw and macOS-decoded Motion JPEG advertise as `3840×2160 @ 60 Hz (420v)`. In live testing, raw delivers roughly **37–38 FPS**, while explicit **`mjpeg/dmb1`** sustains **60.0 FPS** (lossy, paired with Vaelis's GPU MJPEG restoration). Select either transport explicitly in **Settings → Capture**.
 
 ---
 
@@ -62,8 +65,8 @@ Real-time **4K native-resolution optical-flow warping + 5K FP16 display composit
 
 ### Native 4K Frame Generation & Anti-Jello Protection
 - **Automatic cadence detection**: Distinguishes 30 FPS games carried in a 60 Hz HDMI signal (`A, A, B, B`), 40 FPS games in 120 Hz, and native 60 FPS games (`A, B, C, D`) automatically, supporting **2× / 3× / 4×** multipliers (30→60/90/120, 40→120, 60→120).
-- **ANE + Metal 4 hybrid scales**: Ships `0.33×` (`1280×720`), `0.375×` (`1440×810`, default for fresh 4K presets), and `0.50×` (`1920×1080`, ideal for 30 FPS titles) ANE-split models alongside Core ML GPU and Metal 4 ML backends.
-- **Motion-edge & UI stability**: Combines **Photometric Silhouette Snapping** (reduces motion-contour sawtooth and edge flicker), **AFMF-style fast-motion fallback** (temporarily falls back to originals during extreme whip-pans), **shot-cut bypass** (never blends across scene cuts), and **HUD / static-detail protection** (presets, interactive on-screen box editor `⌘⇧H`, plus automatic per-pixel static text/UI locking).
+- **ANE + Metal 4 hybrid scales**: Ships `0.33×` (`1280×720`), `0.375×` (`1440×810`, default for fresh 4K presets), and `0.50×` (`1920×1080`, well-suited for 30 FPS titles) ANE-split models alongside Core ML GPU and Metal 4 ML backends.
+- **Motion-edge & UI stability**: Combines **Photometric Silhouette Snapping** (reduces motion-contour sawtooth and edge flicker), **AFMF-style fast-motion fallback** (temporarily falls back to originals during rapid whip-pans), **shot-cut bypass** (skips blending across scene cuts), and **HUD / static-detail protection** (presets, interactive on-screen box editor `⌘⇧H`, plus automatic per-pixel static text/UI locking).
 
 ### 5K Direct Scaling, MJPEG Restoration & Calibrated XDR EDR
 - **Single-pass capture restoration**: Luminance-guided joint bilateral 4:2:0 chroma upsampling, adaptive 8×8 DCT deblocking, edge-preserving debanding, and optional Bayer dither removal run inside the capture decode pass in FP16.
@@ -92,7 +95,7 @@ Real-time **4K native-resolution optical-flow warping + 5K FP16 display composit
 | **4K 30→120** | `0.50×` (`1920×1080`) | 16.00 / 17.38 ms | 1.58 ms | **121.17** | **0** |
 
 - **GPU offload**: Moving 117/117 pure-convolution layers to ANE reduces flow-stage GPU busy time by **~84–85%** compared to monolithic Core ML GPU inference, freeing GPU headroom for 4K warping and 5K FP16 rendering.
-- **Scope note**: Offscreen throughput confirms sustained zero-drop completion on M4 Max, not physical VSync pacing or input-to-photon latency; none of the four hybrid rows met the strict original Stage 1 p95 latency gate.
+- **Scope note**: Offscreen throughput shows sustained zero-drop completion under this synthetic workload on M4 Max and does not measure physical VSync pacing or input-to-photon latency; none of the four hybrid rows met the original Stage 1 p95 latency gate.
 - **Full reports**:
   - [ANE + Metal 4 M4 Max Release Report](benchmarks/ane-hybrid-m4max-report.md)
   - [Real-PS5 Motion-Contour & Flicker Report](benchmarks/jello-distortion-report.md) (`New 0.50×` cut full MSE by 47.7% and silhouette MSE by 42.1% vs. legacy `0.25×` bilinear)
@@ -105,7 +108,7 @@ Real-time **4K native-resolution optical-flow warping + 5K FP16 display composit
 
 ## Build and Launch
 
-Requires **Apple Silicon**, **macOS 27+**, and the **Swift 6.4 toolchain** (macOS 27 SDK). Python is used only once to export RIFE v4.26 model weights; the packaged app runs entirely on Apple frameworks.
+Requires **Apple Silicon**, **macOS 27+**, and the **Swift 6.4 toolchain** (macOS 27 SDK). Python is used only once to export RIFE v4.26 model weights; the packaged app runs on Apple frameworks alone.
 
 ```sh
 # 1. Export RIFE v4.26 models (one-time; skip if using passthrough only)
@@ -128,7 +131,7 @@ open Vaelis.app
 
 `./tools/package_app.sh` compiles Release, generates the app icon, bundles only the installed production RIFE v4.26 models (pass `--coreml-only` to omit optional Metal 4 ML packages), and ad-hoc signs `Vaelis.app` for local use. Model weights (`models/weights/`) and generated `.app` bundles are gitignored.
 
-On first launch, macOS requests **Camera** permission (for UVC video capture) and **Microphone** permission (for USB HDMI audio). Denying audio does not block video. If no capture card is connected yet, Vaelis shows a status card with **Retry** and **Settings** rather than silently falling back to synthetic footage.
+On first launch, macOS requests **Camera** permission (for UVC video capture) and **Microphone** permission (for USB HDMI audio). Denying audio does not block video. When no capture card is connected yet, Vaelis displays a status card with **Retry** and **Settings** actions.
 
 ---
 
@@ -174,7 +177,7 @@ flowchart LR
     T --> O[Selected audio output]
 ```
 
-Capture buffers stay zero-copy on Apple Silicon unified memory from `CVPixelBuffer` through Metal textures and IOSurface-backed Core ML tensors. Capture settings follow the device's advertised mode hierarchy (resolution → USB transport → pixel format → frame rate).
+Capture buffers stay on Apple Silicon unified memory from `CVPixelBuffer` through Metal textures and IOSurface-backed Core ML tensors, avoiding CPU pixel copies on the hot path. Capture settings follow the device's advertised mode hierarchy (resolution → USB transport → pixel format → frame rate).
 
 </details>
 
