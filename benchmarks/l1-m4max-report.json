@@ -1,0 +1,2667 @@
+{
+  "date": "2026-12-05T16:36:43Z",
+  "device": "Apple M4 Max",
+  "method": "Live 60 Hz synthetic BGRA8/full-range input; GPU cadence detection; at most two active compute pairs and four total outstanding batches; ordered offscreen MetalFX on both midpoint and original. Four completed warmup pairs excluded per configuration. Nearest-rank p50/p95/p99. For fused runs, warp is the GPU timestamp interval around native warp. Metal flow is commit GPU duration minus warp; Core ML flow includes host-observed prediction plus GPU prep and pack. Core ML settings name allowed devices, not measured placement. Midpoint wall is admission to scaled midpoint completion (includes FIFO wait); pair flow+warp wall covers admission through compute return, before FIFO delivery. FPS counts both offscreen completions per measured pair over elapsed monotonic time. Drops are missing output opportunities across the measured source-index span, including capture gaps, loss of cadence lock and admission drops. Real and midpoint are rendered back-to-back offscreen, not physical VSync presentations.",
+  "os": "Version 27.3 (Build 26C5056a)",
+  "rows": [
+    {
+      "backend": "metal4",
+      "input": "3840x2160",
+      "l1Status": "FAIL",
+      "metrics": {
+        "droppedFrames": 0,
+        "flowMs": {
+          "p50": 8.320958340579024,
+          "p95": 9.609083380983522,
+          "p99": 10.389583322701355
+        },
+        "maxAdmittedPairs": 2,
+        "measuredPairs": 120,
+        "measuredSeconds": 4.013945167,
+        "metalFXMs": {
+          "p50": 0.8194166666666667,
+          "p95": 1.0127916666666665,
+          "p99": 1.775625
+        },
+        "originalMetalFXMs": {
+          "p50": 0.8092916666666667,
+          "p95": 1.0039583333333333,
+          "p99": 1.7012500000000002
+        },
+        "pairFlowWarpWallMs": {
+          "p50": 19.181125,
+          "p95": 22.794375,
+          "p99": 25.225375
+        },
+        "presentationFPS": 59.79154921525115,
+        "ratePass": true,
+        "scalerPath": "MTL4FXSpatialScaler(3840x2160->5120x2880)",
+        "stretchTargetMet": false,
+        "timePass": false,
+        "totalWallMs": {
+          "p50": 20.622792,
+          "p95": 24.227167,
+          "p99": 26.910459
+        },
+        "warmupPairs": 4,
+        "warpMs": {
+          "p50": 0.30691666666666667,
+          "p95": 0.362125,
+          "p99": 0.7279166666666667
+        }
+      },
+      "model": "models/weights/rife_v426_scale025_compact_packed.mtlpackage",
+      "output": "5120x2880",
+      "scale": 0.25,
+      "track": "A"
+    },
+    {
+      "backend": "coreml-gpu",
+      "input": "3840x2160",
+      "l1Status": "UNVERIFIED",
+      "metrics": {
+        "droppedFrames": 0,
+        "flowMs": {
+          "p50": 10.638833330931764,
+          "p95": 13.64800037369437,
+          "p99": 15.117499651872297
+        },
+        "maxAdmittedPairs": 2,
+        "measuredPairs": 120,
+        "measuredSeconds": 4.0099435,
+        "metalFXMs": {
+          "p50": 0.94075,
+          "p95": 1.4127083333333332,
+          "p99": 3.068375
+        },
+        "originalMetalFXMs": {
+          "p50": 0.9372916666666666,
+          "p95": 1.973125,
+          "p99": 3.1338333333333335
+        },
+        "pairFlowWarpWallMs": {
+          "p50": 12.0855,
+          "p95": 15.431208,
+          "p99": 16.574333
+        },
+        "presentationFPS": 59.85121735505749,
+        "ratePass": true,
+        "scalerPath": "MTL4FXSpatialScaler(3840x2160->5120x2880)",
+        "stretchTargetMet": false,
+        "timePass": true,
+        "totalWallMs": {
+          "p50": 13.743833,
+          "p95": 17.400834,
+          "p99": 19.036166
+        },
+        "warmupPairs": 4,
+        "warpMs": {
+          "p50": 0.319125,
+          "p95": 0.47741666666666666,
+          "p99": 0.6375
+        }
+      },
+      "model": "models/weights/rife_v426_scale025_compact_batch.mlpackage",
+      "output": "5120x2880",
+      "scale": 0.25,
+      "track": "A"
+    },
+    {
+      "backend": "identity",
+      "input": "3840x2160",
+      "l1Status": "UNVERIFIED",
+      "metrics": {
+        "droppedFrames": 0,
+        "flowMs": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "maxAdmittedPairs": 1,
+        "measuredPairs": 120,
+        "measuredSeconds": 4.00003775,
+        "metalFXMs": {
+          "p50": 1.6514166666666668,
+          "p95": 2.0694583333333334,
+          "p99": 4.2006250000000005
+        },
+        "originalMetalFXMs": {
+          "p50": 1.7977083333333332,
+          "p95": 4.454625,
+          "p99": 4.567708333333333
+        },
+        "pairFlowWarpWallMs": {
+          "p50": 1.146167,
+          "p95": 1.837541,
+          "p99": 2.964
+        },
+        "presentationFPS": 59.99943375534394,
+        "ratePass": true,
+        "scalerPath": "MTL4FXSpatialScaler(3840x2160->5120x2880)",
+        "stretchTargetMet": true,
+        "timePass": true,
+        "totalWallMs": {
+          "p50": 3.575791,
+          "p95": 4.9635,
+          "p99": 5.938542
+        },
+        "warmupPairs": 4,
+        "warpMs": {
+          "p50": 0.529124983586371,
+          "p95": 1.1896250071004033,
+          "p99": 1.429750001989305
+        }
+      },
+      "model": "identity",
+      "output": "5120x2880",
+      "scale": 0.25,
+      "track": "A"
+    },
+    {
+      "backend": "metal4",
+      "input": "3840x2160",
+      "l1Status": "FAIL",
+      "metrics": {
+        "droppedFrames": 0,
+        "flowMs": {
+          "p50": 8.479624976150692,
+          "p95": 10.106958292820801,
+          "p99": 10.753166663287828
+        },
+        "maxAdmittedPairs": 2,
+        "measuredPairs": 120,
+        "measuredSeconds": 2.000098958,
+        "metalFXMs": {
+          "p50": 0.77425,
+          "p95": 1.5029166666666667,
+          "p99": 2.193
+        },
+        "originalMetalFXMs": {
+          "p50": 0.7780416666666666,
+          "p95": 1.5060833333333332,
+          "p99": 2.7755
+        },
+        "pairFlowWarpWallMs": {
+          "p50": 11.240917,
+          "p95": 13.594208,
+          "p99": 15.882375
+        },
+        "presentationFPS": 119.99406281376604,
+        "ratePass": true,
+        "scalerPath": "MTL4FXSpatialScaler(3840x2160->5120x2880)",
+        "stretchTargetMet": false,
+        "timePass": false,
+        "totalWallMs": {
+          "p50": 12.397959,
+          "p95": 14.780709,
+          "p99": 17.189834
+        },
+        "warmupPairs": 4,
+        "warpMs": {
+          "p50": 0.30541666666666667,
+          "p95": 0.5893333333333334,
+          "p99": 0.7475416666666667
+        }
+      },
+      "model": "models/weights/rife_v426_scale025_compact_packed.mtlpackage",
+      "output": "5120x2880",
+      "scale": 0.25,
+      "track": "B"
+    },
+    {
+      "backend": "coreml-gpu",
+      "input": "3840x2160",
+      "l1Status": "FAIL",
+      "metrics": {
+        "droppedFrames": 0,
+        "flowMs": {
+          "p50": 7.6597913171842,
+          "p95": 10.713541289336414,
+          "p99": 14.765750070054084
+        },
+        "maxAdmittedPairs": 2,
+        "measuredPairs": 120,
+        "measuredSeconds": 1.997073458,
+        "metalFXMs": {
+          "p50": 0.8176666666666667,
+          "p95": 1.5824583333333333,
+          "p99": 2.0189166666666667
+        },
+        "originalMetalFXMs": {
+          "p50": 0.83825,
+          "p95": 2.0170416666666666,
+          "p99": 2.263583333333333
+        },
+        "pairFlowWarpWallMs": {
+          "p50": 8.672625,
+          "p95": 11.8615,
+          "p99": 17.322209
+        },
+        "presentationFPS": 120.17584983596532,
+        "ratePass": true,
+        "scalerPath": "MTL4FXSpatialScaler(3840x2160->5120x2880)",
+        "stretchTargetMet": false,
+        "timePass": false,
+        "totalWallMs": {
+          "p50": 10.530167,
+          "p95": 14.406333,
+          "p99": 20.326292
+        },
+        "warmupPairs": 4,
+        "warpMs": {
+          "p50": 0.3109166666666667,
+          "p95": 0.7985416666666667,
+          "p99": 1.1488333333333334
+        }
+      },
+      "model": "models/weights/rife_v426_scale025_compact_batch.mlpackage",
+      "output": "5120x2880",
+      "scale": 0.25,
+      "track": "B"
+    },
+    {
+      "backend": "identity",
+      "input": "3840x2160",
+      "l1Status": "UNVERIFIED",
+      "metrics": {
+        "droppedFrames": 0,
+        "flowMs": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "maxAdmittedPairs": 1,
+        "measuredPairs": 120,
+        "measuredSeconds": 2.002463125,
+        "metalFXMs": {
+          "p50": 1.4478333333333333,
+          "p95": 2.3962499999999998,
+          "p99": 2.6732083333333336
+        },
+        "originalMetalFXMs": {
+          "p50": 1.4493749999999999,
+          "p95": 1.91025,
+          "p99": 3.5474583333333336
+        },
+        "pairFlowWarpWallMs": {
+          "p50": 0.465041,
+          "p95": 0.945458,
+          "p99": 1.469041
+        },
+        "presentationFPS": 119.85239428566257,
+        "ratePass": true,
+        "scalerPath": "MTL4FXSpatialScaler(3840x2160->5120x2880)",
+        "stretchTargetMet": true,
+        "timePass": true,
+        "totalWallMs": {
+          "p50": 2.188667,
+          "p95": 3.234333,
+          "p99": 3.542458
+        },
+        "warmupPairs": 4,
+        "warpMs": {
+          "p50": 0.26887498097494245,
+          "p95": 0.7159999804571271,
+          "p99": 1.1562500149011612
+        }
+      },
+      "model": "identity",
+      "output": "5120x2880",
+      "scale": 0.25,
+      "track": "B"
+    },
+    {
+      "backend": "metal4",
+      "input": "2560x1440",
+      "l1Status": "FAIL",
+      "metrics": {
+        "droppedFrames": 0,
+        "flowMs": {
+          "p50": 4.116416677933186,
+          "p95": 5.502458326532195,
+          "p99": 6.314416692564885
+        },
+        "maxAdmittedPairs": 2,
+        "measuredPairs": 120,
+        "measuredSeconds": 2.000710709,
+        "metalFXMs": {
+          "p50": 0.797125,
+          "p95": 1.4573333333333334,
+          "p99": 2.600083333333333
+        },
+        "originalMetalFXMs": {
+          "p50": 0.801125,
+          "p95": 1.9638333333333335,
+          "p99": 3.245416666666667
+        },
+        "pairFlowWarpWallMs": {
+          "p50": 7.512542,
+          "p95": 15.399333,
+          "p99": 17.699625
+        },
+        "presentationFPS": 119.95737260783564,
+        "ratePass": true,
+        "scalerPath": "MTL4FXSpatialScaler(2560x1440->5120x2880)",
+        "stretchTargetMet": false,
+        "timePass": false,
+        "totalWallMs": {
+          "p50": 8.650375,
+          "p95": 16.619042,
+          "p99": 19.061833
+        },
+        "warmupPairs": 4,
+        "warpMs": {
+          "p50": 0.14470833333333333,
+          "p95": 0.15604166666666666,
+          "p99": 0.18354166666666666
+        }
+      },
+      "model": "models/weights/rife_v426_1440p_scale025_compact_packed.mtlpackage",
+      "output": "5120x2880",
+      "scale": 0.25,
+      "track": "B"
+    },
+    {
+      "backend": "coreml-gpu",
+      "input": "2560x1440",
+      "l1Status": "UNVERIFIED",
+      "metrics": {
+        "droppedFrames": 0,
+        "flowMs": {
+          "p50": 6.225458007301569,
+          "p95": 8.8644583152694,
+          "p99": 9.870000313679943
+        },
+        "maxAdmittedPairs": 2,
+        "measuredPairs": 120,
+        "measuredSeconds": 1.999929333,
+        "metalFXMs": {
+          "p50": 0.9332916666666667,
+          "p95": 1.4774166666666666,
+          "p99": 2.101
+        },
+        "originalMetalFXMs": {
+          "p50": 0.9435,
+          "p95": 2.0635,
+          "p99": 4.001458333333334
+        },
+        "pairFlowWarpWallMs": {
+          "p50": 7.163667,
+          "p95": 9.843041,
+          "p99": 10.6625
+        },
+        "presentationFPS": 120.00424016982004,
+        "ratePass": true,
+        "scalerPath": "MTL4FXSpatialScaler(2560x1440->5120x2880)",
+        "stretchTargetMet": false,
+        "timePass": true,
+        "totalWallMs": {
+          "p50": 8.827833,
+          "p95": 11.600541,
+          "p99": 13.941541
+        },
+        "warmupPairs": 4,
+        "warpMs": {
+          "p50": 0.15875,
+          "p95": 0.19683333333333333,
+          "p99": 0.37575
+        }
+      },
+      "model": "models/weights/rife_v426_1440p_scale025_compact_batch.mlpackage",
+      "output": "5120x2880",
+      "scale": 0.25,
+      "track": "B"
+    }
+  ],
+  "matchedUnfusedRows": [
+    {
+      "backend": "metal4",
+      "input": "3840x2160",
+      "l1Status": "FAIL",
+      "metrics": {
+        "droppedFrames": 4,
+        "flowMs": {
+          "p50": 8.443083323072642,
+          "p95": 9.967666701413691,
+          "p99": 11.491374985780567
+        },
+        "maxAdmittedPairs": 2,
+        "measuredPairs": 120,
+        "measuredSeconds": 4.075213791,
+        "metalFXMs": {
+          "p50": 0.8148749999999999,
+          "p95": 1.0003333333333333,
+          "p99": 1.82725
+        },
+        "originalMetalFXMs": {
+          "p50": 0.8109999999999999,
+          "p95": 1.23675,
+          "p99": 2.0675416666666666
+        },
+        "pairFlowWarpWallMs": {
+          "p50": 19.830708,
+          "p95": 28.146458,
+          "p99": 40.669375
+        },
+        "presentationFPS": 58.892615776387856,
+        "ratePass": false,
+        "scalerPath": "MTL4FXSpatialScaler(3840x2160->5120x2880)",
+        "stretchTargetMet": false,
+        "timePass": false,
+        "totalWallMs": {
+          "p50": 21.223834,
+          "p95": 30.055833,
+          "p99": 41.931292
+        },
+        "warmupPairs": 4,
+        "warpMs": {
+          "p50": 0.3009166684933007,
+          "p95": 0.4047083202749491,
+          "p99": 1.1911666369996965
+        }
+      },
+      "model": "models/weights/rife_v426_scale025_compact_packed.mtlpackage",
+      "output": "5120x2880",
+      "scale": 0.25,
+      "track": "A"
+    },
+    {
+      "backend": "coreml-gpu",
+      "input": "3840x2160",
+      "l1Status": "FAIL",
+      "metrics": {
+        "droppedFrames": 18,
+        "flowMs": {
+          "p50": 11.834416655804961,
+          "p95": 16.3229587127274,
+          "p99": 23.05658337651938
+        },
+        "maxAdmittedPairs": 2,
+        "measuredPairs": 120,
+        "measuredSeconds": 4.305736084,
+        "metalFXMs": {
+          "p50": 1.0610416666666667,
+          "p95": 1.8389583333333333,
+          "p99": 3.226375
+        },
+        "originalMetalFXMs": {
+          "p50": 1.0807916666666668,
+          "p95": 2.9533333333333336,
+          "p99": 3.1914166666666666
+        },
+        "pairFlowWarpWallMs": {
+          "p50": 14.204208,
+          "p95": 19.337583,
+          "p99": 25.550584
+        },
+        "presentationFPS": 55.7395983678223,
+        "ratePass": false,
+        "scalerPath": "MTL4FXSpatialScaler(3840x2160->5120x2880)",
+        "stretchTargetMet": false,
+        "timePass": false,
+        "totalWallMs": {
+          "p50": 16.171833,
+          "p95": 22.115958,
+          "p99": 29.583
+        },
+        "warmupPairs": 4,
+        "warpMs": {
+          "p50": 0.3522500046528876,
+          "p95": 0.4541249945759773,
+          "p99": 0.7452500285580754
+        }
+      },
+      "model": "models/weights/rife_v426_scale025_compact_batch.mlpackage",
+      "output": "5120x2880",
+      "scale": 0.25,
+      "track": "A"
+    },
+    {
+      "backend": "identity",
+      "input": "3840x2160",
+      "l1Status": "UNVERIFIED",
+      "metrics": {
+        "droppedFrames": 0,
+        "flowMs": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "maxAdmittedPairs": 1,
+        "measuredPairs": 120,
+        "measuredSeconds": 4.003807667,
+        "metalFXMs": {
+          "p50": 1.6634583333333335,
+          "p95": 2.4412083333333334,
+          "p99": 3.3266666666666667
+        },
+        "originalMetalFXMs": {
+          "p50": 1.6989583333333333,
+          "p95": 3.429875,
+          "p99": 4.5012083333333335
+        },
+        "pairFlowWarpWallMs": {
+          "p50": 1.0665,
+          "p95": 1.917375,
+          "p99": 2.565083
+        },
+        "presentationFPS": 59.94293931202465,
+        "ratePass": true,
+        "scalerPath": "MTL4FXSpatialScaler(3840x2160->5120x2880)",
+        "stretchTargetMet": true,
+        "timePass": true,
+        "totalWallMs": {
+          "p50": 3.6555,
+          "p95": 5.417375,
+          "p99": 6.820042
+        },
+        "warmupPairs": 4,
+        "warpMs": {
+          "p50": 0.5357500049285591,
+          "p95": 0.7202500128187239,
+          "p99": 0.8750833221711218
+        }
+      },
+      "model": "identity",
+      "output": "5120x2880",
+      "scale": 0.25,
+      "track": "A"
+    },
+    {
+      "backend": "metal4",
+      "input": "3840x2160",
+      "l1Status": "FAIL",
+      "metrics": {
+        "droppedFrames": 0,
+        "flowMs": {
+          "p50": 8.402458333875984,
+          "p95": 9.924291691277176,
+          "p99": 10.752833331935108
+        },
+        "maxAdmittedPairs": 2,
+        "measuredPairs": 120,
+        "measuredSeconds": 1.999744167,
+        "metalFXMs": {
+          "p50": 0.731625,
+          "p95": 0.8687083333333333,
+          "p99": 1.6153333333333335
+        },
+        "originalMetalFXMs": {
+          "p50": 0.7692916666666667,
+          "p95": 0.919375,
+          "p99": 1.5022499999999999
+        },
+        "pairFlowWarpWallMs": {
+          "p50": 11.231,
+          "p95": 12.694875,
+          "p99": 14.023417
+        },
+        "presentationFPS": 120.01535194376692,
+        "ratePass": true,
+        "scalerPath": "MTL4FXSpatialScaler(3840x2160->5120x2880)",
+        "stretchTargetMet": false,
+        "timePass": false,
+        "totalWallMs": {
+          "p50": 12.326291,
+          "p95": 13.886709,
+          "p99": 15.091458
+        },
+        "warmupPairs": 4,
+        "warpMs": {
+          "p50": 0.29975001234561205,
+          "p95": 0.7900000200606883,
+          "p99": 1.1327499523758888
+        }
+      },
+      "model": "models/weights/rife_v426_scale025_compact_packed.mtlpackage",
+      "output": "5120x2880",
+      "scale": 0.25,
+      "track": "B"
+    },
+    {
+      "backend": "coreml-gpu",
+      "input": "3840x2160",
+      "l1Status": "FAIL",
+      "metrics": {
+        "droppedFrames": 2,
+        "flowMs": {
+          "p50": 7.875250001631677,
+          "p95": 10.40487431476897,
+          "p99": 19.416749982446433
+        },
+        "maxAdmittedPairs": 2,
+        "measuredPairs": 120,
+        "measuredSeconds": 2.029913208,
+        "metalFXMs": {
+          "p50": 0.813625,
+          "p95": 0.9676666666666667,
+          "p99": 1.4130416666666665
+        },
+        "originalMetalFXMs": {
+          "p50": 0.8097083333333333,
+          "p95": 0.9384583333333334,
+          "p99": 1.6214166666666667
+        },
+        "pairFlowWarpWallMs": {
+          "p50": 9.586958,
+          "p95": 12.159875,
+          "p99": 27.578458
+        },
+        "presentationFPS": 118.23165594181404,
+        "ratePass": false,
+        "scalerPath": "MTL4FXSpatialScaler(3840x2160->5120x2880)",
+        "stretchTargetMet": false,
+        "timePass": false,
+        "totalWallMs": {
+          "p50": 10.963667,
+          "p95": 14.696959,
+          "p99": 30.747417
+        },
+        "warmupPairs": 4,
+        "warpMs": {
+          "p50": 0.3019582945853472,
+          "p95": 0.3161249915137887,
+          "p99": 0.581999949645251
+        }
+      },
+      "model": "models/weights/rife_v426_scale025_compact_batch.mlpackage",
+      "output": "5120x2880",
+      "scale": 0.25,
+      "track": "B"
+    },
+    {
+      "backend": "identity",
+      "input": "3840x2160",
+      "l1Status": "UNVERIFIED",
+      "metrics": {
+        "droppedFrames": 0,
+        "flowMs": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "maxAdmittedPairs": 2,
+        "measuredPairs": 120,
+        "measuredSeconds": 1.999539709,
+        "metalFXMs": {
+          "p50": 1.4113333333333333,
+          "p95": 2.4555,
+          "p99": 3.762875
+        },
+        "originalMetalFXMs": {
+          "p50": 1.414125,
+          "p95": 2.7427083333333337,
+          "p99": 3.35375
+        },
+        "pairFlowWarpWallMs": {
+          "p50": 0.467625,
+          "p95": 1.643375,
+          "p99": 2.241
+        },
+        "presentationFPS": 120.02762381749729,
+        "ratePass": true,
+        "scalerPath": "MTL4FXSpatialScaler(3840x2160->5120x2880)",
+        "stretchTargetMet": true,
+        "timePass": true,
+        "totalWallMs": {
+          "p50": 2.201416,
+          "p95": 4.911917,
+          "p99": 5.55225
+        },
+        "warmupPairs": 4,
+        "warpMs": {
+          "p50": 0.27050002245232463,
+          "p95": 0.9697499917820096,
+          "p99": 1.3730000355280936
+        }
+      },
+      "model": "identity",
+      "output": "5120x2880",
+      "scale": 0.25,
+      "track": "B"
+    },
+    {
+      "backend": "metal4",
+      "input": "2560x1440",
+      "l1Status": "FAIL",
+      "metrics": {
+        "droppedFrames": 0,
+        "flowMs": {
+          "p50": 4.1534583433531225,
+          "p95": 5.715916689950973,
+          "p99": 6.508874997962266
+        },
+        "maxAdmittedPairs": 2,
+        "measuredPairs": 120,
+        "measuredSeconds": 2.005395708,
+        "metalFXMs": {
+          "p50": 0.80725,
+          "p95": 1.010625,
+          "p99": 2.566666666666667
+        },
+        "originalMetalFXMs": {
+          "p50": 0.8091666666666667,
+          "p95": 2.254375,
+          "p99": 3.008916666666667
+        },
+        "pairFlowWarpWallMs": {
+          "p50": 8.699375,
+          "p95": 16.835417,
+          "p99": 23.515958
+        },
+        "presentationFPS": 119.67712857995207,
+        "ratePass": true,
+        "scalerPath": "MTL4FXSpatialScaler(2560x1440->5120x2880)",
+        "stretchTargetMet": false,
+        "timePass": false,
+        "totalWallMs": {
+          "p50": 9.924208,
+          "p95": 18.831042,
+          "p99": 25.664167
+        },
+        "warmupPairs": 4,
+        "warpMs": {
+          "p50": 0.1439583720639348,
+          "p95": 0.15691667795181274,
+          "p99": 0.21570833632722497
+        }
+      },
+      "model": "models/weights/rife_v426_1440p_scale025_compact_packed.mtlpackage",
+      "output": "5120x2880",
+      "scale": 0.25,
+      "track": "B"
+    },
+    {
+      "backend": "coreml-gpu",
+      "input": "2560x1440",
+      "l1Status": "FAIL",
+      "metrics": {
+        "droppedFrames": 2,
+        "flowMs": {
+          "p50": 6.20716604722923,
+          "p95": 11.149791680011898,
+          "p99": 17.148833608478874
+        },
+        "maxAdmittedPairs": 2,
+        "measuredPairs": 120,
+        "measuredSeconds": 2.020261708,
+        "metalFXMs": {
+          "p50": 0.9796666666666667,
+          "p95": 2.6138333333333335,
+          "p99": 3.396541666666667
+        },
+        "originalMetalFXMs": {
+          "p50": 1.0074999999999998,
+          "p95": 2.1592083333333334,
+          "p99": 3.2066666666666666
+        },
+        "pairFlowWarpWallMs": {
+          "p50": 7.764958,
+          "p95": 12.943041,
+          "p99": 20.054833
+        },
+        "presentationFPS": 118.79649010305351,
+        "ratePass": false,
+        "scalerPath": "MTL4FXSpatialScaler(2560x1440->5120x2880)",
+        "stretchTargetMet": false,
+        "timePass": false,
+        "totalWallMs": {
+          "p50": 9.611791,
+          "p95": 14.471458,
+          "p99": 21.752542
+        },
+        "warmupPairs": 4,
+        "warpMs": {
+          "p50": 0.15566666843369603,
+          "p95": 0.8725000079721212,
+          "p99": 1.1360833304934204
+        }
+      },
+      "model": "models/weights/rife_v426_1440p_scale025_compact_batch.mlpackage",
+      "output": "5120x2880",
+      "scale": 0.25,
+      "track": "B"
+    }
+  ],
+  "measurementOrder": "Serial matched 120-pair runs: old then new on even-indexed rows; reverse order on odd rows. Earlier and diagnostic runs excluded.",
+  "rootCause": {
+    "unfusedTrace120": {
+      "30in60-metal4": {
+        "timings": {
+          "source": [
+            1.4083,
+            2.4226,
+            3.0137
+          ],
+          "detector": [
+            1.3518,
+            1.9779,
+            2.5757
+          ],
+          "admit_commit": [
+            0.7977,
+            1.348,
+            2.1085
+          ],
+          "alloc": [
+            0.0846,
+            0.1813,
+            0.2393
+          ],
+          "queue0": [
+            9.2345,
+            14.0796,
+            23.6188
+          ],
+          "gpu0": [
+            8.158,
+            9.4097,
+            11.0527
+          ],
+          "wake0": [
+            0.1166,
+            0.4816,
+            1.1645
+          ],
+          "resume0": [
+            0.0405,
+            1.0276,
+            5.4463
+          ],
+          "queue1": [
+            0.1417,
+            0.4572,
+            0.6532
+          ],
+          "gpu1": [
+            0.307,
+            0.556,
+            1.3028
+          ],
+          "wake1": [
+            0.0994,
+            0.4008,
+            0.4744
+          ],
+          "resume1": [
+            0.0313,
+            0.1677,
+            0.4262
+          ],
+          "encodeWarp": [
+            0.1305,
+            0.4835,
+            6.268
+          ]
+        },
+        "reject": [],
+        "indexGaps": [
+          164,
+          224
+        ],
+        "queueCreations": 4,
+        "unknown": [
+          0,
+          1,
+          2,
+          164,
+          165,
+          166,
+          224,
+          225,
+          226
+        ],
+        "extra": {
+          "submissions": [
+            2,
+            2,
+            2
+          ],
+          "textureCreations": [
+            2,
+            2,
+            2
+          ]
+        }
+      },
+      "60native-metal4": {
+        "timings": {
+          "source": [
+            0.5786,
+            1.1798,
+            1.341
+          ],
+          "detector": [
+            0.5715,
+            0.9126,
+            1.1645
+          ],
+          "admit_commit": [
+            0.2381,
+            0.2895,
+            0.7077
+          ],
+          "alloc": [
+            0.0185,
+            0.0238,
+            0.0964
+          ],
+          "queue0": [
+            2.0298,
+            2.4288,
+            3.0067
+          ],
+          "gpu0": [
+            8.7398,
+            10.0949,
+            10.7337
+          ],
+          "wake0": [
+            0.0951,
+            0.1362,
+            0.2334
+          ],
+          "resume0": [
+            0.0173,
+            0.0236,
+            0.0556
+          ],
+          "queue1": [
+            0.0866,
+            0.1463,
+            0.2133
+          ],
+          "gpu1": [
+            0.3049,
+            0.3307,
+            1.0733
+          ],
+          "wake1": [
+            0.0895,
+            0.154,
+            0.2387
+          ],
+          "resume1": [
+            0.0081,
+            0.0167,
+            0.03
+          ],
+          "encodeWarp": [
+            0.0401,
+            0.0546,
+            0.1312
+          ]
+        },
+        "reject": [
+          5
+        ],
+        "indexGaps": [],
+        "queueCreations": 4,
+        "unknown": [
+          0,
+          1,
+          2
+        ],
+        "extra": {
+          "submissions": [
+            2,
+            2,
+            2
+          ],
+          "textureCreations": [
+            2,
+            2,
+            2
+          ]
+        }
+      },
+      "60native-identity": {
+        "timings": {
+          "source": [
+            2.2395,
+            4.6624,
+            6.397
+          ],
+          "detector": [
+            1.9989,
+            3.4283,
+            4.2291
+          ],
+          "admit_commit": [
+            0.148,
+            0.4054,
+            0.9397
+          ],
+          "alloc": [
+            0,
+            0,
+            0
+          ],
+          "queue0": [
+            0.1704,
+            0.3156,
+            0.3854
+          ],
+          "gpu0": [
+            0.3124,
+            1.1913,
+            1.4351
+          ],
+          "wake0": [
+            0.1347,
+            0.3751,
+            0.4944
+          ],
+          "resume0": [
+            0.0464,
+            0.1515,
+            0.2483
+          ]
+        },
+        "reject": [],
+        "indexGaps": [
+          81
+        ],
+        "queueCreations": 3,
+        "unknown": [
+          0,
+          1,
+          2,
+          81,
+          82,
+          83
+        ],
+        "extra": {
+          "submissions": [
+            1,
+            1,
+            1
+          ],
+          "textureCreations": [
+            0,
+            0,
+            0
+          ]
+        }
+      }
+    },
+    "unfusedCommitTrace100": {
+      "30in60": {
+        "timings": {
+          "source": [
+            1.494,
+            2.6543,
+            3.0215
+          ],
+          "detector": [
+            1.3485,
+            2.14,
+            2.4991
+          ],
+          "admit_commit": [
+            0.7821,
+            1.3341,
+            1.696
+          ],
+          "alloc": [
+            0.086,
+            0.1904,
+            0.3452
+          ],
+          "queue0": [
+            8.9264,
+            12.068,
+            15.7803
+          ],
+          "gpu0": [
+            8.1533,
+            9.656,
+            10.447
+          ],
+          "wake0": [
+            0.1311,
+            0.8003,
+            2.3692
+          ],
+          "resume0": [
+            0.0377,
+            0.0786,
+            0.1229
+          ],
+          "queue1": [
+            0.1373,
+            0.2223,
+            0.3457
+          ],
+          "gpu1": [
+            0.3042,
+            1.0571,
+            1.1325
+          ],
+          "wake1": [
+            0.1079,
+            0.2232,
+            0.2947
+          ],
+          "resume1": [
+            0.0284,
+            0.1132,
+            0.1655
+          ],
+          "encodeWarp": [
+            0.1135,
+            0.2977,
+            0.9626
+          ]
+        },
+        "reject": [],
+        "indexGaps": [],
+        "queueCreations": 2,
+        "unknown": [
+          0,
+          1,
+          2
+        ],
+        "extra": {
+          "commitCallWallMs": [
+            8.53383,
+            11.97921,
+            15.65229
+          ],
+          "submitReturnToGPUStartMs": [
+            0.29838,
+            0.58825,
+            0.65342
+          ],
+          "commitThreadCpuMs": [
+            7.58717,
+            9.21267,
+            10.554
+          ],
+          "submissions": [
+            2,
+            2,
+            2
+          ],
+          "textureCreations": [
+            2,
+            2,
+            2
+          ]
+        }
+      },
+      "60native": {
+        "timings": {
+          "source": [
+            0.5647,
+            1.0641,
+            1.301
+          ],
+          "detector": [
+            0.5998,
+            0.9091,
+            1.7103
+          ],
+          "admit_commit": [
+            0.261,
+            0.3935,
+            0.937
+          ],
+          "alloc": [
+            0.0215,
+            0.0582,
+            0.0712
+          ],
+          "queue0": [
+            2.3188,
+            4.9606,
+            6.7964
+          ],
+          "gpu0": [
+            8.4663,
+            10.1477,
+            10.4206
+          ],
+          "wake0": [
+            0.0914,
+            0.1207,
+            0.1394
+          ],
+          "resume0": [
+            0.0147,
+            0.0325,
+            0.0537
+          ],
+          "queue1": [
+            0.0829,
+            0.1227,
+            0.1439
+          ],
+          "gpu1": [
+            0.3027,
+            0.3207,
+            0.3725
+          ],
+          "wake1": [
+            0.0872,
+            0.107,
+            0.2395
+          ],
+          "resume1": [
+            0.008,
+            0.0173,
+            0.056
+          ],
+          "encodeWarp": [
+            0.0382,
+            0.0721,
+            0.1026
+          ]
+        },
+        "reject": [
+          5
+        ],
+        "indexGaps": [],
+        "queueCreations": 4,
+        "unknown": [
+          0,
+          1,
+          2
+        ],
+        "extra": {
+          "commitCallWallMs": [
+            2.2715,
+            4.9135,
+            6.272
+          ],
+          "submitReturnToGPUStartMs": [
+            0.04542,
+            0.08233,
+            0.51583
+          ],
+          "commitThreadCpuMs": [
+            2.26492,
+            4.40362,
+            5.98004
+          ],
+          "submissions": [
+            2,
+            2,
+            2
+          ],
+          "textureCreations": [
+            2,
+            2,
+            2
+          ]
+        }
+      }
+    },
+    "fusedTrace80": {
+      "30in60": {
+        "timings": {
+          "source": [
+            1.519,
+            3.3332,
+            3.9575
+          ],
+          "detector": [
+            1.4659,
+            2.042,
+            3.0932
+          ],
+          "admit_commit": [
+            0.3641,
+            0.5344,
+            0.8195
+          ],
+          "alloc": [
+            0,
+            0,
+            0
+          ],
+          "queue0": [
+            9.302,
+            13.605,
+            14.7788
+          ],
+          "gpu0": [
+            8.6183,
+            10.1872,
+            10.351
+          ],
+          "wake0": [
+            0.1228,
+            0.3968,
+            0.7345
+          ],
+          "resume0": [
+            0.053,
+            0.1317,
+            0.4091
+          ]
+        },
+        "reject": [],
+        "indexGaps": [],
+        "queueCreations": 0,
+        "unknown": [
+          0,
+          1,
+          2
+        ],
+        "extra": {
+          "commitCallWallMs": [
+            8.94717,
+            13.48042,
+            14.44729
+          ],
+          "submitReturnToGPUStartMs": [
+            0.18921,
+            0.63317,
+            0.91392
+          ],
+          "commitThreadCpuMs": [
+            8.05783,
+            10.72133,
+            12.25725
+          ],
+          "processInstructionsMillions": [
+            20.69747,
+            22.16531,
+            24.38591
+          ],
+          "processPCoreInstructionFraction": [
+            0.0,
+            0.3666,
+            1.0
+          ],
+          "processCyclesMillions": [
+            15.0982,
+            18.39241,
+            20.03787
+          ],
+          "submissions": [
+            1,
+            1,
+            1
+          ],
+          "textureCreations": [
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "60native": {
+        "timings": {
+          "source": [
+            0.584,
+            1.2242,
+            1.4266
+          ],
+          "detector": [
+            0.6433,
+            0.9402,
+            1.7825
+          ],
+          "admit_commit": [
+            0.1254,
+            0.2078,
+            0.9245
+          ],
+          "alloc": [
+            0,
+            0,
+            0
+          ],
+          "queue0": [
+            1.96,
+            2.6341,
+            6.7668
+          ],
+          "gpu0": [
+            8.7268,
+            10.5877,
+            11.6887
+          ],
+          "wake0": [
+            0.0965,
+            0.1537,
+            0.247
+          ],
+          "resume0": [
+            0.0238,
+            0.0364,
+            0.082
+          ]
+        },
+        "reject": [],
+        "indexGaps": [],
+        "queueCreations": 0,
+        "unknown": [
+          0,
+          1,
+          2
+        ],
+        "extra": {
+          "commitCallWallMs": [
+            1.87154,
+            2.57429,
+            6.70612
+          ],
+          "submitReturnToGPUStartMs": [
+            0.05108,
+            0.10204,
+            0.16242
+          ],
+          "commitThreadCpuMs": [
+            1.87204,
+            2.57496,
+            6.31033
+          ],
+          "processInstructionsMillions": [
+            19.84786,
+            20.13968,
+            20.42786
+          ],
+          "processPCoreInstructionFraction": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "processCyclesMillions": [
+            7.57076,
+            8.89503,
+            16.56797
+          ],
+          "submissions": [
+            1,
+            1,
+            1
+          ],
+          "textureCreations": [
+            0,
+            0,
+            0
+          ]
+        }
+      }
+    },
+    "units": "ms, nearest rank p50/p95/p99 except explicitly named counts/fractions. queue0/1 = commit entry to GPU start, not a pure hardware queue wait; wake = handler entry minus GPU end; resume = actor resume minus handler entry.",
+    "driverStack": "AGXG16XFamilyCommandQueue_mtlnext commit:count:options: → _MTL4CommandQueue preCommit → _MTL4MachineLearningCommandEncoder encodeToCommandQueue: → MPSGraphExecutable runAsync → MPSRuntime::evaluateOps → GPURegionRuntime::encodeOp",
+    "identity": "Unfused trace: source index 80 missing; indices 81–83 unknown, lock recovered at 84. Zero rejected pairs; four missing pair opportunities = eight slots. The historical aggregate does not contain per-index provenance.",
+    "ablation": "Explicit scratch heap/tensor requestResidency: A/B pre-GPU interval p50 9.2313/2.0616 ms vs 9.2345/2.0298 baseline. CPU-side MPSGraph encoding and core residency, not an allocator stall or sustained cooperative-pool starvation, dominate the cadence difference.",
+    "fallbackTraces80": {
+      "metal4": {
+        "timings": {
+          "source": [
+            0.9943,
+            1.6214,
+            6.3346
+          ],
+          "detector": [
+            0.8004,
+            1.3853,
+            2.1342
+          ],
+          "admit_commit": [
+            0.2699,
+            0.4256,
+            2.7793
+          ],
+          "alloc": [
+            0,
+            0,
+            0.0268
+          ],
+          "queue0": [
+            4.9007,
+            8.0501,
+            12.8908
+          ],
+          "gpu0": [
+            4.6422,
+            6.2466,
+            7.5162
+          ],
+          "wake0": [
+            0.1028,
+            0.1827,
+            1.6612
+          ],
+          "resume0": [
+            0.0305,
+            0.0698,
+            2.5034
+          ]
+        },
+        "reject": [],
+        "indexGaps": [],
+        "queueCreations": 0,
+        "unknown": [
+          0,
+          1,
+          2
+        ],
+        "extra": {
+          "commitCallWallMs": [
+            4.77833,
+            8.00079,
+            12.41762
+          ],
+          "submitReturnToGPUStartMs": [
+            0.052,
+            0.43338,
+            0.535
+          ],
+          "commitThreadCpuMs": [
+            4.41754,
+            6.92925,
+            10.93429
+          ],
+          "processInstructionsMillions": [
+            20.20921,
+            20.91091,
+            22.0054
+          ],
+          "processPCoreInstructionFraction": [
+            0.57449,
+            1.0,
+            1.0
+          ],
+          "processCyclesMillions": [
+            11.69406,
+            15.87401,
+            16.6329
+          ],
+          "submissions": [
+            1,
+            1,
+            1
+          ],
+          "textureCreations": [
+            0,
+            0,
+            2
+          ]
+        }
+      },
+      "coreml-gpu": {
+        "timings": {
+          "source": [
+            1.0289,
+            2.0763,
+            5.8765
+          ],
+          "detector": [
+            0.8535,
+            1.7608,
+            2.461
+          ],
+          "admit_commit": [
+            0.0937,
+            0.175,
+            4.2544
+          ],
+          "alloc": [
+            0,
+            0,
+            0
+          ],
+          "queue0": [
+            0.1148,
+            0.2024,
+            0.2836
+          ],
+          "gpu0": [
+            0.0384,
+            0.0696,
+            0.1745
+          ],
+          "wake0": [
+            0.0932,
+            0.1241,
+            0.536
+          ],
+          "resume0": [
+            0.0151,
+            0.0287,
+            0.09
+          ],
+          "queue1": [
+            0.0948,
+            0.1593,
+            0.4205
+          ],
+          "gpu1": [
+            0.169,
+            0.3773,
+            1.1539
+          ],
+          "wake1": [
+            0.102,
+            0.1949,
+            0.7031
+          ],
+          "resume1": [
+            0.0147,
+            0.053,
+            0.0875
+          ],
+          "encodeWarp": [
+            5.977,
+            8.7224,
+            12.9442
+          ]
+        },
+        "reject": [
+          5,
+          6
+        ],
+        "indexGaps": [],
+        "queueCreations": 0,
+        "unknown": [
+          0,
+          1,
+          2
+        ],
+        "extra": {
+          "commitCallWallMs": [
+            0.00738,
+            0.01342,
+            0.01887
+          ],
+          "submitReturnToGPUStartMs": [
+            0.10713,
+            0.19946,
+            0.275
+          ],
+          "commitThreadCpuMs": [
+            0.00779,
+            0.01383,
+            0.01929
+          ],
+          "processInstructionsMillions": [
+            0.02498,
+            0.02988,
+            0.05308
+          ],
+          "processPCoreInstructionFraction": [
+            0.0,
+            1.0,
+            1.0
+          ],
+          "processCyclesMillions": [
+            0.04657,
+            0.06761,
+            0.08228
+          ],
+          "submissions": [
+            2,
+            2,
+            2
+          ],
+          "textureCreations": [
+            0,
+            0,
+            0
+          ]
+        }
+      }
+    }
+  },
+  "testEvidence": [
+    "4K motion oracle: 0 differing / 8294400 pixels",
+    "4K motion oracle: 0 differing / 8294400 pixels",
+    "4K compact_packed.mtlpackage fused vs unfused: 0 differing / 8294400 pixels",
+    "4K compact_batch.mlpackage fused vs unfused: 0 differing / 8294400 pixels",
+    "✔ Test fusedMidpointMatchesSeparateSubmissions(backend:) with 2 test cases passed after 1.029 seconds.",
+    "✔ Suite FlowTests passed after 6.538 seconds.",
+    "✔ Test run with 10 tests in 1 suite passed after 6.538 seconds."
+  ],
+  "releaseBuild": "Build complete! (4.93秒)",
+  "deliveryStress": "first sink held 160 ms: admitted before release=4, cumulative rejected/capture slots by fifth=12, indices=[3, 4, 5, 6, 13]",
+  "previousReport": {
+    "date": "2026-12-05T16:14:31Z",
+    "device": "Apple M4 Max",
+    "method": "Live 60 Hz synthetic BGRA8/full-range input; GPU cadence detection; at most two concurrently admitted pairs; ordered offscreen MetalFX on both midpoint and original. Four completed warmup pairs excluded per configuration. Nearest-rank p50/p95/p99. Flow and warp are stage-reported times; Core ML settings name allowed devices, not measured placement. Midpoint wall is admission to scaled midpoint completion (includes FIFO wait); pair flow+warp wall excludes display. FPS counts both offscreen completions per measured pair over elapsed monotonic time. Drops are missing output opportunities across the measured source-index span, including capture gaps, loss of cadence lock and admission drops. Real and midpoint are rendered back-to-back offscreen, not physical VSync presentations.",
+    "os": "Version 27.3 (Build 26C5056a)",
+    "rows": [
+      {
+        "backend": "metal4",
+        "input": "3840x2160",
+        "l1Status": "FAIL",
+        "metrics": {
+          "droppedFrames": 0,
+          "flowMs": {
+            "p50": 16.29900000989437,
+            "p95": 17.326625005807728,
+            "p99": 18.02679168758914
+          },
+          "maxAdmittedPairs": 2,
+          "measuredPairs": 120,
+          "measuredSeconds": 4.000869417,
+          "metalFXMs": {
+            "p50": 0.8152916666666666,
+            "p95": 0.8577083333333334,
+            "p99": 1.0523749999999998
+          },
+          "originalMetalFXMs": {
+            "p50": 0.7303333333333334,
+            "p95": 0.8775000000000001,
+            "p99": 1.9899166666666668
+          },
+          "pairFlowWarpWallMs": {
+            "p50": 19.607583,
+            "p95": 20.995542,
+            "p99": 22.38575
+          },
+          "presentationFPS": 59.98696157895623,
+          "ratePass": true,
+          "scalerPath": "MTL4FXSpatialScaler(3840x2160->5120x2880)",
+          "stretchTargetMet": false,
+          "timePass": false,
+          "totalWallMs": {
+            "p50": 20.649709,
+            "p95": 22.119125,
+            "p99": 23.451834
+          },
+          "warmupPairs": 4,
+          "warpMs": {
+            "p50": 0.33312500454485416,
+            "p95": 0.35170838236808777,
+            "p99": 0.42008335003629327
+          }
+        },
+        "model": "models/weights/rife_v426_scale025.mtlpackage",
+        "output": "5120x2880",
+        "scale": 0.25,
+        "track": "A"
+      },
+      {
+        "backend": "coreml-gpu",
+        "input": "3840x2160",
+        "l1Status": "FAIL",
+        "metrics": {
+          "droppedFrames": 0,
+          "flowMs": {
+            "p50": 17.30462434511891,
+            "p95": 18.897124297125995,
+            "p99": 19.486291682053356
+          },
+          "maxAdmittedPairs": 2,
+          "measuredPairs": 120,
+          "measuredSeconds": 3.996079791,
+          "metalFXMs": {
+            "p50": 0.7821250000000001,
+            "p95": 1.0459583333333333,
+            "p99": 1.2610833333333333
+          },
+          "originalMetalFXMs": {
+            "p50": 0.7303333333333334,
+            "p95": 1.9026666666666667,
+            "p99": 2.4518750000000002
+          },
+          "pairFlowWarpWallMs": {
+            "p50": 18.309459,
+            "p95": 19.941708,
+            "p99": 20.494125
+          },
+          "presentationFPS": 60.058860821680724,
+          "ratePass": true,
+          "scalerPath": "MTL4FXSpatialScaler(3840x2160->5120x2880)",
+          "stretchTargetMet": false,
+          "timePass": false,
+          "totalWallMs": {
+            "p50": 19.473875,
+            "p95": 21.079875,
+            "p99": 21.750458
+          },
+          "warmupPairs": 4,
+          "warpMs": {
+            "p50": 0.3016666742041707,
+            "p95": 0.5085000302642584,
+            "p99": 0.5673333071172237
+          }
+        },
+        "model": "models/weights/rife_v426_scale025.mlpackage",
+        "output": "5120x2880",
+        "scale": 0.25,
+        "track": "A"
+      },
+      {
+        "backend": "coreml-ane",
+        "input": "3840x2160",
+        "l1Status": "FAIL",
+        "metrics": {
+          "droppedFrames": 38,
+          "flowMs": {
+            "p50": 156.55254195649235,
+            "p95": 165.7286253314322,
+            "p99": 165.7286253314322
+          },
+          "maxAdmittedPairs": 2,
+          "measuredPairs": 12,
+          "measuredSeconds": 1.035454834,
+          "metalFXMs": {
+            "p50": 1.4494583333333335,
+            "p95": 1.7790416666666666,
+            "p99": 1.7790416666666666
+          },
+          "originalMetalFXMs": {
+            "p50": 1.4155416666666667,
+            "p95": 1.6894166666666668,
+            "p99": 1.6894166666666668
+          },
+          "pairFlowWarpWallMs": {
+            "p50": 158.040875,
+            "p95": 167.624959,
+            "p99": 167.624959
+          },
+          "presentationFPS": 23.178220055516203,
+          "ratePass": false,
+          "scalerPath": "MTL4FXSpatialScaler(3840x2160->5120x2880)",
+          "stretchTargetMet": false,
+          "timePass": false,
+          "totalWallMs": {
+            "p50": 159.776375,
+            "p95": 169.67475,
+            "p99": 169.67475
+          },
+          "warmupPairs": 4,
+          "warpMs": {
+            "p50": 0.311999989207834,
+            "p95": 1.088833378162235,
+            "p99": 1.088833378162235
+          }
+        },
+        "model": "models/weights/rife_v426_scale025.mlpackage",
+        "output": "5120x2880",
+        "scale": 0.25,
+        "track": "A"
+      },
+      {
+        "backend": "coreml-all",
+        "input": "3840x2160",
+        "l1Status": "FAIL",
+        "metrics": {
+          "droppedFrames": 0,
+          "flowMs": {
+            "p50": 28.36249997633323,
+            "p95": 30.21675000039488,
+            "p99": 30.21675000039488
+          },
+          "maxAdmittedPairs": 2,
+          "measuredPairs": 12,
+          "measuredSeconds": 0.403960292,
+          "metalFXMs": {
+            "p50": 1.0297500000000002,
+            "p95": 1.6866666666666665,
+            "p99": 1.6866666666666665
+          },
+          "originalMetalFXMs": {
+            "p50": 1.2171666666666667,
+            "p95": 3.10275,
+            "p99": 3.10275
+          },
+          "pairFlowWarpWallMs": {
+            "p50": 29.384375,
+            "p95": 31.582833,
+            "p99": 31.582833
+          },
+          "presentationFPS": 59.41178000732805,
+          "ratePass": true,
+          "scalerPath": "MTL4FXSpatialScaler(3840x2160->5120x2880)",
+          "stretchTargetMet": false,
+          "timePass": false,
+          "totalWallMs": {
+            "p50": 30.709917,
+            "p95": 33.550833,
+            "p99": 33.550833
+          },
+          "warmupPairs": 4,
+          "warpMs": {
+            "p50": 0.3160000196658075,
+            "p95": 0.5148333730176091,
+            "p99": 0.5148333730176091
+          }
+        },
+        "model": "models/weights/rife_v426_scale025.mlpackage",
+        "output": "5120x2880",
+        "scale": 0.25,
+        "track": "A"
+      },
+      {
+        "backend": "metal4",
+        "input": "3840x2160",
+        "l1Status": "FAIL",
+        "metrics": {
+          "droppedFrames": 350,
+          "flowMs": {
+            "p50": 78.785041696392,
+            "p95": 196.9369999715127,
+            "p99": 226.88145836582407
+          },
+          "maxAdmittedPairs": 2,
+          "measuredPairs": 120,
+          "measuredSeconds": 9.767891625,
+          "metalFXMs": {
+            "p50": 0.9180416666666666,
+            "p95": 18.553916666666666,
+            "p99": 40.29233333333333
+          },
+          "originalMetalFXMs": {
+            "p50": 1.132625,
+            "p95": 26.552333333333333,
+            "p99": 27.972416666666668
+          },
+          "pairFlowWarpWallMs": {
+            "p50": 86.717375,
+            "p95": 204.986417,
+            "p99": 244.351333
+          },
+          "presentationFPS": 24.570297175056954,
+          "ratePass": false,
+          "scalerPath": "MTL4FXSpatialScaler(3840x2160->5120x2880)",
+          "stretchTargetMet": false,
+          "timePass": false,
+          "totalWallMs": {
+            "p50": 94.189709,
+            "p95": 212.513458,
+            "p99": 285.188084
+          },
+          "warmupPairs": 4,
+          "warpMs": {
+            "p50": 0.39766664849594235,
+            "p95": 1.2058750144205987,
+            "p99": 1.3764167088083923
+          }
+        },
+        "model": "models/weights/rife_v426_scale05.mtlpackage",
+        "output": "5120x2880",
+        "scale": 0.5,
+        "track": "A"
+      },
+      {
+        "backend": "coreml-gpu",
+        "input": "3840x2160",
+        "l1Status": "FAIL",
+        "metrics": {
+          "droppedFrames": 182,
+          "flowMs": {
+            "p50": 91.80462534568888,
+            "p95": 104.46179196046722,
+            "p99": 106.74141666909307
+          },
+          "maxAdmittedPairs": 2,
+          "measuredPairs": 120,
+          "measuredSeconds": 7.002261667,
+          "metalFXMs": {
+            "p50": 2.037875,
+            "p95": 4.29125,
+            "p99": 4.9388749999999995
+          },
+          "originalMetalFXMs": {
+            "p50": 2.116416666666667,
+            "p95": 4.508875,
+            "p99": 6.33425
+          },
+          "pairFlowWarpWallMs": {
+            "p50": 93.265417,
+            "p95": 106.65725,
+            "p99": 111.019916
+          },
+          "presentationFPS": 34.274640311010245,
+          "ratePass": false,
+          "scalerPath": "MTL4FXSpatialScaler(3840x2160->5120x2880)",
+          "stretchTargetMet": false,
+          "timePass": false,
+          "totalWallMs": {
+            "p50": 96.162375,
+            "p95": 110.604333,
+            "p99": 113.533917
+          },
+          "warmupPairs": 4,
+          "warpMs": {
+            "p50": 0.39454165380448103,
+            "p95": 0.8157499833032489,
+            "p99": 2.4732499732635915
+          }
+        },
+        "model": "models/weights/rife_v426_scale05.mlpackage",
+        "output": "5120x2880",
+        "scale": 0.5,
+        "track": "A"
+      },
+      {
+        "backend": "metal4",
+        "input": "3840x2160",
+        "l1Status": "FAIL",
+        "metrics": {
+          "droppedFrames": 34,
+          "flowMs": {
+            "p50": 19.02400003746152,
+            "p95": 24.505999987013638,
+            "p99": 25.735458300914615
+          },
+          "maxAdmittedPairs": 2,
+          "measuredPairs": 120,
+          "measuredSeconds": 2.282360875,
+          "metalFXMs": {
+            "p50": 1.5654583333333334,
+            "p95": 6.205375,
+            "p99": 7.850375
+          },
+          "originalMetalFXMs": {
+            "p50": 1.3439166666666666,
+            "p95": 6.637874999999999,
+            "p99": 8.724958333333333
+          },
+          "pairFlowWarpWallMs": {
+            "p50": 22.406833,
+            "p95": 28.013583,
+            "p99": 29.365334
+          },
+          "presentationFPS": 105.15427364219954,
+          "ratePass": false,
+          "scalerPath": "MTL4FXSpatialScaler(3840x2160->5120x2880)",
+          "stretchTargetMet": false,
+          "timePass": false,
+          "totalWallMs": {
+            "p50": 26.266125,
+            "p95": 33.26775,
+            "p99": 34.945792
+          },
+          "warmupPairs": 4,
+          "warpMs": {
+            "p50": 0.35687501076608896,
+            "p95": 1.0061250068247318,
+            "p99": 1.2696250341832638
+          }
+        },
+        "model": "models/weights/rife_v426_scale025.mtlpackage",
+        "output": "5120x2880",
+        "scale": 0.25,
+        "track": "B"
+      },
+      {
+        "backend": "coreml-gpu",
+        "input": "3840x2160",
+        "l1Status": "FAIL",
+        "metrics": {
+          "droppedFrames": 10,
+          "flowMs": {
+            "p50": 24.60237499167025,
+            "p95": 28.77775038150382,
+            "p99": 29.353458719350964
+          },
+          "maxAdmittedPairs": 2,
+          "measuredPairs": 120,
+          "measuredSeconds": 2.084574125,
+          "metalFXMs": {
+            "p50": 1.4615416666666667,
+            "p95": 3.2495416666666666,
+            "p99": 3.5324166666666668
+          },
+          "originalMetalFXMs": {
+            "p50": 1.3384583333333335,
+            "p95": 2.7777499999999997,
+            "p99": 3.638375
+          },
+          "pairFlowWarpWallMs": {
+            "p50": 26.091208,
+            "p95": 29.689917,
+            "p99": 30.354916
+          },
+          "presentationFPS": 115.13143002290695,
+          "ratePass": false,
+          "scalerPath": "MTL4FXSpatialScaler(3840x2160->5120x2880)",
+          "stretchTargetMet": false,
+          "timePass": false,
+          "totalWallMs": {
+            "p50": 27.773834,
+            "p95": 31.696834,
+            "p99": 32.722792
+          },
+          "warmupPairs": 4,
+          "warpMs": {
+            "p50": 0.35304162884131074,
+            "p95": 0.5203333566896617,
+            "p99": 0.6215000175870955
+          }
+        },
+        "model": "models/weights/rife_v426_scale025.mlpackage",
+        "output": "5120x2880",
+        "scale": 0.25,
+        "track": "B"
+      },
+      {
+        "backend": "metal4",
+        "input": "2560x1440",
+        "l1Status": "FAIL",
+        "metrics": {
+          "droppedFrames": 0,
+          "flowMs": {
+            "p50": 8.3497500163503,
+            "p95": 9.453541657421738,
+            "p99": 10.055041697341949
+          },
+          "maxAdmittedPairs": 2,
+          "measuredPairs": 120,
+          "measuredSeconds": 1.999617958,
+          "metalFXMs": {
+            "p50": 0.7240000000000001,
+            "p95": 0.9205833333333334,
+            "p99": 1.090125
+          },
+          "originalMetalFXMs": {
+            "p50": 0.7197083333333334,
+            "p95": 1.21425,
+            "p99": 2.62225
+          },
+          "pairFlowWarpWallMs": {
+            "p50": 11.126083,
+            "p95": 19.106416,
+            "p99": 24.685584
+          },
+          "presentationFPS": 120.02292689951928,
+          "ratePass": true,
+          "scalerPath": "MTL4FXSpatialScaler(2560x1440->5120x2880)",
+          "stretchTargetMet": false,
+          "timePass": false,
+          "totalWallMs": {
+            "p50": 12.21525,
+            "p95": 20.192167,
+            "p99": 25.891084
+          },
+          "warmupPairs": 4,
+          "warpMs": {
+            "p50": 0.15375000657513738,
+            "p95": 0.23975002113729715,
+            "p99": 0.547249976079911
+          }
+        },
+        "model": "models/weights/rife_v426_1440p_scale025.mtlpackage",
+        "output": "5120x2880",
+        "scale": 0.25,
+        "track": "B"
+      },
+      {
+        "backend": "coreml-gpu",
+        "input": "2560x1440",
+        "l1Status": "FAIL",
+        "metrics": {
+          "droppedFrames": 0,
+          "flowMs": {
+            "p50": 9.792250031881034,
+            "p95": 12.887500042498111,
+            "p99": 14.93416660046205
+          },
+          "maxAdmittedPairs": 2,
+          "measuredPairs": 120,
+          "measuredSeconds": 2.002091666,
+          "metalFXMs": {
+            "p50": 0.77925,
+            "p95": 1.1713333333333333,
+            "p99": 1.4652916666666667
+          },
+          "originalMetalFXMs": {
+            "p50": 0.8,
+            "p95": 2.1104583333333333,
+            "p99": 5.207416666666667
+          },
+          "pairFlowWarpWallMs": {
+            "p50": 11.060625,
+            "p95": 14.112417,
+            "p99": 16.188333
+          },
+          "presentationFPS": 119.8746311548754,
+          "ratePass": true,
+          "scalerPath": "MTL4FXSpatialScaler(2560x1440->5120x2880)",
+          "stretchTargetMet": false,
+          "timePass": false,
+          "totalWallMs": {
+            "p50": 12.208417,
+            "p95": 15.953958,
+            "p99": 18.284292
+          },
+          "warmupPairs": 4,
+          "warpMs": {
+            "p50": 0.1514999894425273,
+            "p95": 0.16950001008808613,
+            "p99": 0.692083325702697
+          }
+        },
+        "model": "models/weights/rife_v426_1440p_scale025.mlpackage",
+        "output": "5120x2880",
+        "scale": 0.25,
+        "track": "B"
+      }
+    ],
+    "explicitModelComparisons": [
+      {
+        "date": "2026-12-05T16:15:41Z",
+        "backend": "coreml-gpu",
+        "input": "3840x2160",
+        "l1Status": "FAIL",
+        "metrics": {
+          "droppedFrames": 0,
+          "flowMs": {
+            "p50": 13.628500020302832,
+            "p95": 25.111166642587634,
+            "p99": 46.798207656855496
+          },
+          "maxAdmittedPairs": 2,
+          "measuredPairs": 120,
+          "measuredSeconds": 4.003859291,
+          "metalFXMs": {
+            "p50": 0.8434166666666667,
+            "p95": 2.1802916666666667,
+            "p99": 3.029375
+          },
+          "originalMetalFXMs": {
+            "p50": 0.876,
+            "p95": 3.084,
+            "p99": 4.565291666666666
+          },
+          "pairFlowWarpWallMs": {
+            "p50": 14.756209,
+            "p95": 29.346417,
+            "p99": 48.888208
+          },
+          "presentationFPS": 59.94216643414005,
+          "ratePass": true,
+          "scalerPath": "MTL4FXSpatialScaler(3840x2160->5120x2880)",
+          "stretchTargetMet": false,
+          "timePass": false,
+          "totalWallMs": {
+            "p50": 15.904041,
+            "p95": 30.577458,
+            "p99": 51.838208
+          },
+          "warmupPairs": 4,
+          "warpMs": {
+            "p50": 0.31308335019275546,
+            "p95": 0.5458749947138131,
+            "p99": 1.1447916622273624
+          }
+        },
+        "model": "models/weights/rife_v422lite_scale025.mlpackage",
+        "output": "5120x2880",
+        "scale": 0.25,
+        "track": "A"
+      },
+      {
+        "date": "2026-12-05T16:15:46Z",
+        "backend": "coreml-gpu",
+        "input": "3840x2160",
+        "l1Status": "FAIL",
+        "metrics": {
+          "droppedFrames": 0,
+          "flowMs": {
+            "p50": 14.594791628271341,
+            "p95": 17.457542041458755,
+            "p99": 21.186667340890704
+          },
+          "maxAdmittedPairs": 2,
+          "measuredPairs": 120,
+          "measuredSeconds": 1.997674583,
+          "metalFXMs": {
+            "p50": 1.0071666666666665,
+            "p95": 3.1337916666666668,
+            "p99": 4.0227916666666665
+          },
+          "originalMetalFXMs": {
+            "p50": 1.22975,
+            "p95": 3.718916666666667,
+            "p99": 6.087083333333333
+          },
+          "pairFlowWarpWallMs": {
+            "p50": 15.811125,
+            "p95": 18.387666,
+            "p99": 23.831667
+          },
+          "presentationFPS": 120.1396874357689,
+          "ratePass": true,
+          "scalerPath": "MTL4FXSpatialScaler(3840x2160->5120x2880)",
+          "stretchTargetMet": false,
+          "timePass": false,
+          "totalWallMs": {
+            "p50": 17.156125,
+            "p95": 22.1305,
+            "p99": 26.301208
+          },
+          "warmupPairs": 4,
+          "warpMs": {
+            "p50": 0.3167499671690166,
+            "p95": 0.3941249451600015,
+            "p99": 0.5367083358578384
+          }
+        },
+        "model": "models/weights/rife_v422lite_scale025.mlpackage",
+        "output": "5120x2880",
+        "scale": 0.25,
+        "track": "B"
+      },
+      {
+        "date": "2026-12-05T16:15:48Z",
+        "backend": "coreml-gpu",
+        "input": "2560x1440",
+        "l1Status": "FAIL",
+        "metrics": {
+          "droppedFrames": 0,
+          "flowMs": {
+            "p50": 6.465333986194074,
+            "p95": 10.191916982386827,
+            "p99": 10.486583610784828
+          },
+          "maxAdmittedPairs": 2,
+          "measuredPairs": 120,
+          "measuredSeconds": 2.0010445,
+          "metalFXMs": {
+            "p50": 0.7975833333333333,
+            "p95": 1.5846250000000002,
+            "p99": 2.00325
+          },
+          "originalMetalFXMs": {
+            "p50": 0.72775,
+            "p95": 1.6595416666666667,
+            "p99": 2.115083333333333
+          },
+          "pairFlowWarpWallMs": {
+            "p50": 7.680875,
+            "p95": 11.286375,
+            "p99": 11.875375
+          },
+          "presentationFPS": 119.93736271232349,
+          "ratePass": true,
+          "scalerPath": "MTL4FXSpatialScaler(2560x1440->5120x2880)",
+          "stretchTargetMet": false,
+          "timePass": false,
+          "totalWallMs": {
+            "p50": 8.941584,
+            "p95": 12.425333,
+            "p99": 13.000292
+          },
+          "warmupPairs": 4,
+          "warpMs": {
+            "p50": 0.15216669999063015,
+            "p95": 0.6148750544525683,
+            "p99": 0.7365416968241334
+          }
+        },
+        "model": "models/weights/rife_v422lite_1440p_scale025.mlpackage",
+        "output": "5120x2880",
+        "scale": 0.25,
+        "track": "B"
+      }
+    ],
+    "liveSmoke": {
+      "mode": "synthetic",
+      "backend": "identity",
+      "windowUnoccluded": false,
+      "durationSeconds": 12,
+      "physicalPacingVerified": false,
+      "lastTelemetry": "capture=60.02fps cadence=fps30In60 present=0.00fps flow=0.00ms warp=0.27ms metalfx=0.87ms total=14.67ms dropped=605 input=3840x2160:bgra8Unorm:fullRange drawable=2560x1440 backend=identitySynthetic model=identity scale=0.25 scaler=MTL4FXSpatialScaler(3840x2160->2560x1440)+DrawableBlit windowUnoccluded=false"
+    }
+  },
+  "trackBCoreMLRepeatRows": [
+    {
+      "backend": "coreml-gpu",
+      "input": "3840x2160",
+      "l1Status": "FAIL",
+      "metrics": {
+        "droppedFrames": 0,
+        "flowMs": {
+          "p50": 8.492707634287685,
+          "p95": 11.243958702219595,
+          "p99": 12.42995861457469
+        },
+        "maxAdmittedPairs": 2,
+        "measuredPairs": 120,
+        "measuredSeconds": 2.003642292,
+        "metalFXMs": {
+          "p50": 0.8162083333333333,
+          "p95": 1.5342500000000001,
+          "p99": 1.9733333333333334
+        },
+        "originalMetalFXMs": {
+          "p50": 0.81725,
+          "p95": 1.9717083333333332,
+          "p99": 2.196875
+        },
+        "pairFlowWarpWallMs": {
+          "p50": 9.697291,
+          "p95": 12.31925,
+          "p99": 13.539875
+        },
+        "presentationFPS": 119.78185974525238,
+        "ratePass": true,
+        "scalerPath": "MTL4FXSpatialScaler(3840x2160->5120x2880)",
+        "stretchTargetMet": false,
+        "timePass": false,
+        "totalWallMs": {
+          "p50": 11.185125,
+          "p95": 13.804542,
+          "p99": 15.232167
+        },
+        "warmupPairs": 4,
+        "warpMs": {
+          "p50": 0.30704166666666666,
+          "p95": 0.5997916666666666,
+          "p99": 1.1360833333333333
+        }
+      },
+      "model": "models/weights/rife_v426_scale025_compact_batch.mlpackage",
+      "output": "5120x2880",
+      "scale": 0.25,
+      "track": "B"
+    },
+    {
+      "backend": "coreml-gpu",
+      "input": "3840x2160",
+      "l1Status": "FAIL",
+      "metrics": {
+        "droppedFrames": 0,
+        "flowMs": {
+          "p50": 7.694708338624488,
+          "p95": 10.676207969524642,
+          "p99": 11.868666338320255
+        },
+        "maxAdmittedPairs": 2,
+        "measuredPairs": 120,
+        "measuredSeconds": 2.004663042,
+        "metalFXMs": {
+          "p50": 0.8160416666666667,
+          "p95": 1.2353333333333334,
+          "p99": 1.5937083333333333
+        },
+        "originalMetalFXMs": {
+          "p50": 0.8195416666666666,
+          "p95": 1.8357083333333333,
+          "p99": 3.1003749999999997
+        },
+        "pairFlowWarpWallMs": {
+          "p50": 8.679875,
+          "p95": 11.974584,
+          "p99": 13.546542
+        },
+        "presentationFPS": 119.72086828146355,
+        "ratePass": true,
+        "scalerPath": "MTL4FXSpatialScaler(3840x2160->5120x2880)",
+        "stretchTargetMet": false,
+        "timePass": false,
+        "totalWallMs": {
+          "p50": 10.055458,
+          "p95": 13.6165,
+          "p99": 15.026917
+        },
+        "warmupPairs": 4,
+        "warpMs": {
+          "p50": 0.3115833333333333,
+          "p95": 0.3769166666666667,
+          "p99": 0.9442916666666666
+        }
+      },
+      "model": "models/weights/rife_v426_scale025_compact_batch.mlpackage",
+      "output": "5120x2880",
+      "scale": 0.25,
+      "track": "B"
+    },
+    {
+      "backend": "coreml-gpu",
+      "input": "2560x1440",
+      "l1Status": "UNVERIFIED",
+      "metrics": {
+        "droppedFrames": 0,
+        "flowMs": {
+          "p50": 5.780916682309161,
+          "p95": 7.913541639604916,
+          "p99": 8.544541643814496
+        },
+        "maxAdmittedPairs": 2,
+        "measuredPairs": 120,
+        "measuredSeconds": 2.001071667,
+        "metalFXMs": {
+          "p50": 0.949375,
+          "p95": 1.3045416666666667,
+          "p99": 1.64375
+        },
+        "originalMetalFXMs": {
+          "p50": 0.9535416666666666,
+          "p95": 1.3443333333333332,
+          "p99": 1.6209583333333335
+        },
+        "pairFlowWarpWallMs": {
+          "p50": 6.700625,
+          "p95": 8.878709,
+          "p99": 9.407709
+        },
+        "presentationFPS": 119.93573441565297,
+        "ratePass": true,
+        "scalerPath": "MTL4FXSpatialScaler(2560x1440->5120x2880)",
+        "stretchTargetMet": false,
+        "timePass": true,
+        "totalWallMs": {
+          "p50": 8.047917,
+          "p95": 10.768959,
+          "p99": 11.483625
+        },
+        "warmupPairs": 4,
+        "warpMs": {
+          "p50": 0.16183333333333333,
+          "p95": 0.27516666666666667,
+          "p99": 0.5922083333333333
+        }
+      },
+      "model": "models/weights/rife_v426_1440p_scale025_compact_batch.mlpackage",
+      "output": "5120x2880",
+      "scale": 0.25,
+      "track": "B"
+    },
+    {
+      "backend": "coreml-gpu",
+      "input": "2560x1440",
+      "l1Status": "FAIL",
+      "metrics": {
+        "droppedFrames": 0,
+        "flowMs": {
+          "p50": 6.689584028437625,
+          "p95": 9.216917371593306,
+          "p99": 10.473750029067197
+        },
+        "maxAdmittedPairs": 2,
+        "measuredPairs": 120,
+        "measuredSeconds": 2.001648792,
+        "metalFXMs": {
+          "p50": 1.0297500000000002,
+          "p95": 2.04575,
+          "p99": 3.125875
+        },
+        "originalMetalFXMs": {
+          "p50": 1.029625,
+          "p95": 1.966875,
+          "p99": 3.0867916666666666
+        },
+        "pairFlowWarpWallMs": {
+          "p50": 7.592,
+          "p95": 10.55575,
+          "p99": 11.859417
+        },
+        "presentationFPS": 119.90115396827316,
+        "ratePass": true,
+        "scalerPath": "MTL4FXSpatialScaler(2560x1440->5120x2880)",
+        "stretchTargetMet": false,
+        "timePass": false,
+        "totalWallMs": {
+          "p50": 9.511042,
+          "p95": 12.236584,
+          "p99": 13.287709
+        },
+        "warmupPairs": 4,
+        "warpMs": {
+          "p50": 0.16208333333333333,
+          "p95": 0.6486666666666666,
+          "p99": 1.044375
+        }
+      },
+      "model": "models/weights/rife_v426_1440p_scale025_compact_batch.mlpackage",
+      "output": "5120x2880",
+      "scale": 0.25,
+      "track": "B"
+    }
+  ],
+  "isolatedModelReference": {
+    "source": "models/weights/matrix-in-progress.json",
+    "measurements": [
+      {
+        "package": "rife_v426_scale025_compact_packed.mtlpackage",
+        "rgbPsnrVsV426FP32": 54.320510645137645,
+        "timings": {
+          "gpu_ms": {
+            "p50": 7.020374992862344,
+            "p95": 9.123516647377983
+          },
+          "wall_ms": {
+            "p50": 9.142021,
+            "p95": 11.07824585
+          }
+        }
+      },
+      {
+        "package": "rife_v426_scale025_compact_batch.mlpackage",
+        "rgbPsnrVsV426FP32": 54.8118069434517,
+        "timings": {
+          "wall_ms": {
+            "p50": 5.676833500000001,
+            "p95": 7.72883155
+          }
+        }
+      },
+      {
+        "package": "rife_v426_1440p_scale025_compact_packed.mtlpackage",
+        "rgbPsnrVsV426FP32": 51.32404156981991,
+        "timings": {
+          "wall_ms": {
+            "p50": 5.7224795,
+            "p95": 7.56612915
+          },
+          "gpu_ms": {
+            "p50": 3.9183958433568478,
+            "p95": 5.791189585579559
+          }
+        }
+      },
+      {
+        "package": "rife_v426_1440p_scale025_compact_batch.mlpackage",
+        "rgbPsnrVsV426FP32": 51.135252559407064,
+        "timings": {
+          "wall_ms": {
+            "p50": 3.972708,
+            "p95": 5.7771702
+          }
+        }
+      }
+    ]
+  }
+}

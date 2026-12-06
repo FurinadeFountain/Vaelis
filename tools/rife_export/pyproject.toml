@@ -1,0 +1,8 @@
+[project]
+name = "vaelis-rife-export"
+version = "0.1.0"
+requires-python = ">=3.11,<3.12"
+dependencies = ["coremltools==9.0", "torch==2.7.0", "numpy==1.26.4"]
+
+[tool.uv]
+environments = ["sys_platform == 'darwin' and platform_machine == 'arm64'"]

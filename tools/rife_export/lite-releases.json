@@ -1,0 +1,20 @@
+{
+  "v425lite": {
+    "url": "https://drive.usercontent.google.com/download?id=1zlKblGuKNatulJNFf5jdB-emp9AqGK05&export=download&confirm=t",
+    "sha256": "e84366c23e0eb1a637a55aad2e4f3442ec2bf4c388043b4aabbf590be289e6e8",
+    "members": {
+      "train_log/IFNet_HDv3.py": "ea5eb5f05a391a2ac26402b16acf9fdb91968f299373f9be24aa4a8c5483d3d3",
+      "train_log/RIFE_HDv3.py": "7b7b1ed62b3d14ab5a130b397f928d6c4d7f95edb03def1190d2a655a20ad886",
+      "train_log/flownet.pkl": "81cdba223fe72a120130cc8552e5d2ecac824259d406f0c15323b3decf96b8b1"
+    }
+  },
+  "v422lite": {
+    "url": "https://drive.usercontent.google.com/download?id=1Smy6gY7BkS_RzCjPCbMEy-TsX8Ma5B0R&export=download&confirm=t",
+    "sha256": "5e123e7a9951940e607353906167a903443be4303ac091d6c6a35a43e35cf840",
+    "members": {
+      "train_log/IFNet_HDv3.py": "332732739b86b0cafe75c87dc237e6c892b02083d4757186f27cbc48fa64f4e5",
+      "train_log/RIFE_HDv3.py": "5041316615eeb28c1101a764896522ba24316b8c8f6cb0d57358254551fd936d",
+      "train_log/flownet.pkl": "8f6fb9105ba9e946762ee7190acbca3ca1cf14193eb81ca0955d492fb8558692"
+    }
+  }
+}

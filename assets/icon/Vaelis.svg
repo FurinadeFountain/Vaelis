@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="f1-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#171E2E"/>
+      <stop offset="100%" stop-color="#0A0D15"/>
+    </linearGradient>
+    <radialGradient id="f1-glow" cx="50%" cy="48%" r="54%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.16"/>
+      <stop offset="65%" stop-color="#1E293B" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#0A0D15" stop-opacity="0"/>
+    </radialGradient>
+    <path id="f1-pad" d="M366 368 H658 C734 368 776 418 784 492 C792 566 780 656 726 672 C680 686 646 644 618 596 C604 572 586 564 560 564 H464 C438 564 420 572 406 596 C378 644 344 686 298 672 C244 656 232 566 240 492 C248 418 290 368 366 368 Z"/>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#f1-bg)"/>
+  <rect width="1024" height="1024" fill="url(#f1-glow)"/>
+  <g transform="translate(512, 514) scale(1.28) translate(-512, -520)">
+    <!-- Frame t0: previous frame echo -->
+    <use href="#f1-pad" transform="translate(-38, -30)" fill="#64748B" opacity="0.46"/>
+    <!-- Frame t0.5: interpolated luminous veil frame -->
+    <use href="#f1-pad" transform="translate(0, 0)" fill="#38BDF8" opacity="0.86"/>
+    <!-- Frame t1: crisp live front console controller -->
+    <g transform="translate(38, 30)">
+      <use href="#f1-pad" fill="#F8FAFC"/>
+      <!-- Minimalist D-pad cutout -->
+      <rect x="334" y="452" width="88" height="28" rx="14" fill="#0E121C"/>
+      <rect x="364" y="422" width="28" height="88" rx="14" fill="#0E121C"/>
+      <!-- Minimalist 4-button cluster -->
+      <circle cx="646" cy="434" r="17" fill="#0E121C"/>
+      <circle cx="646" cy="498" r="17" fill="#0E121C"/>
+      <circle cx="614" cy="466" r="17" fill="#0E121C"/>
+      <circle cx="678" cy="466" r="17" fill="#0E121C"/>
+    </g>
+  </g>
+</svg>

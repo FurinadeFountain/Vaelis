@@ -1,0 +1,62 @@
+# macOS & Finder
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# SwiftPM & Xcode
+.build/
+.swiftpm/
+Package.resolved
+DerivedData/
+*.xcodeproj/xcuserdata/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+*.xcworkspace/xcuserdata/
+*.xcuserstate
+*.moved-aside
+*.pbxuser
+*.mode1v3
+*.mode2v3
+*.perspectivev3
+*.hmap
+*.ipa
+*.dSYM.zip
+*.dSYM
+*.app/
+*.dmg
+
+# Metal compiled shaders
+*.air
+*.metallib
+
+# ML model weights & conversion artifacts (keep conversion scripts in Git, not weights)
+*.mlpackage/
+*.mtlpackage/
+*.mlmodelc/
+*.mlmodel
+*.onnx
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.bin
+models/weights/
+
+# Python (model export scripts)
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Benchmark captures & temporary media
+*.vaelisclip
+*.mov
+*.mp4
+*.mkv
+*.yuv
+*.raw
+benchmarks/recordings/
+
+# Local env & secrets
+.env
+.env.*
