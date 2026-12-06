@@ -22,6 +22,44 @@ Checkpoint, verified upstream code, Core ML packages and Metal packages belong i
 
 The converter uses static FP16 MultiArray I/O, ML Program format and a `macOS15` minimum target, the highest of the tested targets accepted by both toolchains. The baseline exporter is v4.26-only; the optimization matrix below uses each verified Lite release’s own IFNet. The midpoint is baked in; there is no third tensor or dynamic shape.
 
+## ANE-split 4K bundles
+
+From this directory, export all three scales or select `--scale 0.33`, `0.375`, or `0.5`:
+
+```sh
+uv run --locked export_ane_split.py --scale all
+uv run --locked validate_ane_split.py --scale all --clip path/to/gameplay.vaelisclip --pair-starts 0 50 100
+```
+
+The exporter verifies the official v4.26 files, folds each ResConv in FP32, and retains 20 channels before the final pixel shuffle (five after it). It reads back the static FP16 interfaces of all six packages before publishing each bundle by atomic directory rename or exchange.
+
+| Bundle under `models/weights/` | 3840×2160 content resized to | Zero-padded grid (right/bottom) |
+|---|---:|---:|
+| `rife_v426_scale033_ane_split/` (exactly ⅓) | 1280×720 | 1280×768 |
+| `rife_v426_scale0375_ane_split/` (⅜) | 1440×810 | 1472×832 |
+| `rife_v426_scale05_ane_split/` (½) | 1920×1080 | 1920×1088 |
+
+Each directory contains `manifest.json` (schema version 1) and six sibling `.mlpackage` directories. The manifest records the model version, scale tag, native/content/padded dimensions, and pyramid. Its `subgraphs` object is keyed by module name; each entry has a relative `package` filename and singular `input` and `output` objects with `name`, `dtype` and static NCHW `shape`.
+
+| Module | Input → output | Spatial grid |
+|---|---|---|
+| `encode_single` | `img` (3) → `features` (4) | Full padded grid, one frame per call |
+| `block0` | `x` (15) → `raw` (13) | Padded grid / 16 |
+| `block1`, `block2`, `block3` | `x` (28) → `raw` (13) | Padded grid / 8, / 4, / 2 respectively |
+| `block4` | `x` (28) → `raw` (5) | Full padded grid |
+
+Block input order is earlier/later RGB (3+3), earlier/later encoder features (4+4), and midpoint time (1). Refinements use warped RGB/features and append previous mask logit (1), private features (8), and flow in block-grid pixels (4). Raw channels are delta flow (4), mask logit (1), then features (8, absent in block4). Outside Core ML, upsample each delta to the padded grid, multiply by its pyramid factor and add to accumulated flow; replace the logit/features and apply sigmoid only to the final logit.
+
+On M4 Max, the CPU+Neural Engine compute plan preferred the ANE for **117/117 executable ops at each scale** (encoder 7; five blocks × 22; constants excluded). This is placement, not measured utilization. The validator runs the on-disk models with that policy, using PyTorch for inter-stage resampling and FP16 storage boundaries. It compares content-region flow, mask and FP32 midpoint RGB with unmodified FP32 IFNet on identical FP16-rounded inputs, checks padded outputs for NaN/Inf, and requires RGB parity ≥55 dB. It tests model agreement, not Swift/Metal integration or native 4K render quality.
+
+Recorded 4K PS5 pairs, in order: 27704→27705, 27754→27755, 27804→27805. All nine comparisons returned zero NaN/Inf.
+
+| Scale tag | Flow MAE (grid pixels) | Mask MAE | RGB PSNR (dB) |
+|---|---|---|---|
+| 033 | 0.00335 / 0.00358 / 0.00330 | 0.00402 / 0.00400 / 0.00307 | 67.81 / 62.76 / 62.76 |
+| 0375 | 0.00337 / 0.00371 / 0.00368 | 0.00428 / 0.00450 / 0.00328 | 68.76 / 67.60 / 61.21 |
+| 05 | 0.00399 / 0.00380 / 0.00399 | 0.00420 / 0.00479 / 0.00371 | 66.32 / 73.08 / 58.07 |
+
 ## Model provenance
 
 The [official Practical-RIFE model list](https://github.com/hzwer/Practical-RIFE/blob/bbfd2ea90910789a860ea3e2b32a240cd577b75e/README.md#trained-model) identifies the [September 21, 2024 v4.26 release](https://drive.google.com/file/d/1gViYvvQrtETBgU1w8axZSsr7YUuw31uy/view) and applies the repository's MIT license to its model links. The baseline uses the original checkpoint, not a mirror or converted model. The archive's `RIFE_HDv3.py` still says `self.version = 4.25`; v4.26 is identified by the published release and checkpoint, not this stale attribute.

@@ -172,7 +172,7 @@ struct FlowTests {
             estimator = try Metal4MLFlowEstimator(context: f.context, spec: f.spec, package: package)
         case .coreMLANE(let units):
             estimator = try await CoreMLFlowEstimator(context: f.context, spec: f.spec, package: package, computeUnits: units)
-        case .identitySynthetic, .passthrough:
+        case .identitySynthetic, .passthrough, .aneHybrid:
             Issue.record("Real-model smoke requires an ML backend")
             return
         }

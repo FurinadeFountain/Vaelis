@@ -12,7 +12,7 @@ struct UsageError: LocalizedError {
 }
 
 enum Backend: String, Sendable {
-    case metal4, gpu = "coreml-gpu", ane = "coreml-ane", all = "coreml-all", identity, passthrough
+    case aneHybrid = "ane-hybrid", metal4, gpu = "coreml-gpu", ane = "coreml-ane", all = "coreml-all", identity, passthrough
     var units: FlowComputeUnits? {
         switch self {
         case .gpu: .cpuAndGPU
@@ -42,8 +42,9 @@ enum DownmixSelection: String, CaseIterable, Codable {
     case auto, ch12, ch34, fourToTwo = "4to2", mono
     func mode(channels: Int) -> AudioDownmixMode {
         switch self {
-        case .auto: channels >= 4 ? .downmix4To2 : .stereoCh12
-        case .ch12: .stereoCh12
+        // Multi-channel USB HDMI capture cards (e.g. GC553G2 4ch) carry main HDMI stereo on ch 1–2
+        // and 3.5 mm party-chat/AUX on ch 3–4; keep ch 1–2 unity gain unless 4to2 is explicitly selected.
+        case .auto, .ch12: .stereoCh12
         case .ch34: .stereoCh34
         case .fourToTwo: .downmix4To2
         case .mono: .monoSum
@@ -103,11 +104,11 @@ struct Options: Sendable {
       --mode synthetic|uvc    --cadence 30in60|60native    --device NAME-OR-UID
       --width W --height H    --fps HZ --format 420v|yuvs --range video|full
       --uvc-transport raw|mjpeg (default raw; mjpeg is lossy, decoded by macOS)
-      --backend metal4|coreml-gpu|coreml-ane|coreml-all|identity|passthrough
+      --backend ane-hybrid|metal4|coreml-gpu|coreml-ane|coreml-all|identity|passthrough
       --preset proMaxUltra4K|highFPS1440p|lightweight1080p|zeroLatencyPassthrough
       --audio on|off --audio-input NAME-OR-UID --audio-output NAME-OR-UID
       --downmix ch12|ch34|4to2|mono --audio-trim-ms MS --hud-protect [--hud-mask none|actionRPG|openWorld|shooter]
-      --multiplier 2|3|4      --scale 0.25|0.33|0.5        --model PATH    --target-rate 60|120
+      --multiplier 2|3|4      --scale 0.25|0.33|0.375|0.5        --model PATH    --target-rate 60|120
       --hud on|off            --log-telemetry
       --frames N              --output-width W --output-height H
       --report-json PATH      --report-md PATH
@@ -136,6 +137,7 @@ struct Options: Sendable {
     var scale: FlowScale {
         get {
             if let selectedScale { return selectedScale }
+            if backend == .aneHybrid { return .threeEighths }
             return preset == .proMaxUltra4K && width == 3840 && height == 2160 && backend.units != nil ? .third : .quarter
         }
         set { selectedScale = newValue }
@@ -177,7 +179,11 @@ struct Options: Sendable {
         fps = 60
         format = .nv12VideoRange420v
         range = .videoRange
-        backend = [.lightweight1080p, .zeroLatencyPassthrough].contains(value) ? .passthrough : .gpu
+        backend = switch value {
+        case .proMaxUltra4K: .aneHybrid
+        case .highFPS1440p: .gpu
+        case .lightweight1080p, .zeroLatencyPassthrough: .passthrough
+        }
         cadence = value == .highFPS1440p ? .fps60Native : .fps30In60
         target = value == .highFPS1440p ? 120 : nil
         controls.protection = .actionRPG
@@ -194,9 +200,13 @@ struct Options: Sendable {
 
     init(_ arguments: [String], restore: Bool = false) throws {
         let args = arguments.filter { !$0.hasPrefix("-psn_") }
+        var restored = false
         if restore, let data = UserDefaults.standard.data(forKey: StoredPreferences.key) {
             let saved = try JSONDecoder().decode(StoredPreferences.self, from: data)
-            self = try Options(saved.arguments)
+            // Older preference records without an explicit engine predate hybrid.
+            let legacyEngine = saved.arguments.contains("--backend") ? [] : ["--backend", Backend.gpu.rawValue]
+            self = try Options(saved.arguments + legacyEngine)
+            restored = true
             controls = saved.controls
             preset = saved.preset
         } else if restore && args.isEmpty {
@@ -262,8 +272,9 @@ struct Options: Sendable {
                 switch value {
                 case "0.25": scale = .quarter
                 case "0.33", "1/3": scale = .third
+                case "0.375", "3/8": scale = .threeEighths
                 case "0.5": scale = .half
-                default: throw UsageError("--scale expects 0.25|0.33|0.5")
+                default: throw UsageError("--scale expects 0.25|0.33|0.375|0.5")
                 }
             case "--backend":
                 guard let b = Backend(rawValue: value) else { throw UsageError("Unknown backend: \(value)") }
@@ -341,7 +352,23 @@ struct Options: Sendable {
             throw UsageError("Benchmark output options require --benchmark")
         }
         if [.identity, .passthrough].contains(backend) && model != nil { throw UsageError("\(backend.rawValue) does not load a model") }
+        if !restored, !bench, evalClip == nil, is4K, model == nil,
+           seen.isDisjoint(with: ["--backend", "--preset", "--scale"]) {
+            backend = .aneHybrid
+        }
+        try validateHybridSelection()
         if bench, let target, target != (cadence == .fps60Native || multiplier != .x2 ? 120 : 60) { throw UsageError("Benchmark rate must match the track cadence") }
+    }
+
+    var is4K: Bool { width == 3840 && height == 2160 }
+
+    private func validateHybridSelection() throws {
+        if backend == .aneHybrid, !is4K || scale == .quarter {
+            throw UsageError("ane-hybrid supports 3840×2160 at scales 0.33, 0.375 and 0.5")
+        }
+        if backend != .aneHybrid, scale == .threeEighths {
+            throw UsageError("0.375 requires the 4K ane-hybrid backend")
+        }
     }
 
     func savePreferences() throws {
@@ -367,8 +394,10 @@ struct Options: Sendable {
         let tag = switch scale {
         case .quarter: "025"
         case .third: "033"
+        case .threeEighths: "0375"
         case .half: "05"
         }
+        if backend == .aneHybrid { return "rife_v426_scale\(tag)_ane_split" }
         let resolution = switch (width, height) {
         case (3840, 2160): ""
         case (2560, 1440): "_1440p"
@@ -394,9 +423,11 @@ struct Options: Sendable {
     var modelPath: String { package.path }
 
     func estimator(_ context: Metal4Context) async throws -> any FlowEstimator {
+        try validateHybridSelection()
         let label = backend == .identity ? "identity" : package.deletingPathExtension().lastPathComponent
         let spec = try FlowModelSpec(width: width, height: height, scale: scale, modelVersion: label)
         if backend == .identity { return try IdentityFlowEstimator(context: context, spec: spec) }
+        if backend == .aneHybrid { return try await ANEHybridFlowEstimator(context: context, spec: spec, package: package) }
         let ext = backend == .metal4 ? "mtlpackage" : "mlpackage"
         guard package.pathExtension == ext, FileManager.default.fileExists(atPath: package.path) else {
             throw VaelisError.modelLoadFailed(url: package, diagnostics: "\(backend.rawValue) requires .\(ext); checked: \(candidates.map(\.path).joined(separator: ", "))")

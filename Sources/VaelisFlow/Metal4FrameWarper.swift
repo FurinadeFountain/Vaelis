@@ -90,6 +90,13 @@ public actor Metal4FrameWarper: FrameWarper {
         let reuseMask = entry.hasPreparedMask(for: estimate)
         entry.preparedPoint = nil
         slot.begin()
+        defer {
+            // A retired (or aborted) warp must not pin leased output views
+            // in an idle residency set until the next use of this warp slot.
+            slot.resources.removeAllocation(estimate.flow)
+            slot.resources.removeAllocation(estimate.mask)
+            slot.resources.commit()
+        }
         do {
             try encode(previous: previous, current: current, spec: spec, flow: estimate.flow, mask: estimate.mask,
                        timestep: timestep, into: entry.texture, slot: slot, table: 0, after: [], reuseMask: reuseMask)

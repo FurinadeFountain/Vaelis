@@ -46,6 +46,9 @@ done
 iconutil -c icns "$iconset" -o "$resources/Vaelis.icns"
 file "$resources/Vaelis.icns" | grep -i 'Mac OS X icon'
 models=(
+    rife_v426_scale033_ane_split
+    rife_v426_scale0375_ane_split
+    rife_v426_scale05_ane_split
     rife_v426_scale025_compact_batch.mlpackage
     rife_v426_scale033_compact_batch.mlpackage
     rife_v426_scale05_compact_batch.mlpackage

@@ -78,7 +78,7 @@ public struct PipelineTelemetrySnapshot: Sendable, CustomStringConvertible {
         switch flowBackend {
         case .passthrough, .identitySynthetic:
             return targetFPS >= 119 ? 8.333 : 16.667
-        case .metal4ML, .coreMLANE:
+        case .metal4ML, .coreMLANE, .aneHybrid:
             switch detectedCadence {
             case .fps30In60: return 33.333
             case .fps40In120: return 25
@@ -97,6 +97,7 @@ public struct PipelineTelemetrySnapshot: Sendable, CustomStringConvertible {
     public var description: String {
         let units: String
         switch flowBackend {
+        case .aneHybrid: units = "ANE+Metal"
         case .metal4ML: units = "metal4ML/GPU"
         case .coreMLANE(let selection): units = "coreMLANE/\(selection.rawValue)"
         case .identitySynthetic: units = "identitySynthetic"

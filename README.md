@@ -8,12 +8,13 @@ Vaelis targets **Apple Silicon (arm64), macOS 27+, and Metal 4**. The tested GC5
 
 ## Build and launch
 
-Build with the Swift 6.4 toolchain and macOS 27 SDK. The runtime uses Apple frameworks; Python is needed only to export models. For the default Core ML preset, generate the compact-batch packages from the verified RIFE v4.26 checkpoint:
+Build with the Swift 6.4 toolchain and macOS 27 SDK. The runtime uses Apple frameworks; Python is needed only to export models. For hybrid and Core ML GPU playback, generate the split and compact-batch packages from the verified RIFE v4.26 checkpoint:
 
 ```sh
 cd tools/rife_export
 uv sync --locked --python 3.11
 uv run --locked acquire.py --version v4.26
+uv run --locked export_ane_split.py --scale all
 uv run --locked variants.py v426 4k compact_batch
 uv run --locked variants.py v426 4k-scale033 compact_batch
 uv run --locked variants.py v426 4k-scale05 compact_batch
@@ -24,7 +25,7 @@ swift build -c release
 open Vaelis.app
 ```
 
-Alternatively, `./tools/package_app.sh` builds Release before packaging. It generates the Mac icon, bundles only installed production RIFE v4.26 models (4K Core ML at ¼, ⅓ and ½ scale; 1440p Core ML at ¼; 4K and 1440p Metal 4 at ¼) and ad-hoc signs the bundle for local use. Pass `--coreml-only` to omit the two Metal 4 packages. Research weights stay in place. You can skip model export for passthrough. Weights and generated apps are not tracked. See the [export guide](tools/rife_export/README.md) for Metal 4 compact-packed, parity checks, model provenance and license information.
+Alternatively, `./tools/package_app.sh` builds Release before packaging. It generates the Mac icon, bundles only installed production RIFE v4.26 models (4K Core ML at ¼, ⅓ and ½ scale; 1440p Core ML at ¼; 4K and 1440p Metal 4 at ¼; 4K ANE-split bundles at ⅓, ⅜ and ½) and ad-hoc signs the bundle for local use. Pass `--coreml-only` to omit the two Metal 4 packages. Research weights stay in place. You can skip model export for passthrough. Weights and generated apps are not tracked. See the [export guide](tools/rife_export/README.md) for Metal 4 compact-packed, parity checks, model provenance and license information.
 
 On first launch Vaelis looks for the Live Gamer ULTRA 2.1 and connects directly to live UVC capture (triggering macOS Camera permission when needed). If the capture card is unplugged or permission is denied, Vaelis shows a status card with Retry and Settings buttons instead of playing synthetic test footage. macOS calls video capture permission *Camera* and audio input permission *Microphone*. Denying audio does not stop the video. If a model is missing, Settings shows the paths checked; install that package or explicitly select passthrough.
 
@@ -34,7 +35,7 @@ The table assumes a fresh configuration (raw USB transport). Changing presets ke
 
 | Preset | Capture and processing | When to use it |
 |---|---|---|
-| Pro / Max / Ultra — 4K | 3840×2160, raw by default; one-third-scale Core ML GPU flow, native 4K warp, gameplay HUD protection | Start here for 4K on a higher-bandwidth Mac. The measurements below are **M4 Max only**. |
+| Pro / Max / Ultra — 4K | 3840×2160, raw by default; ⅜-scale ANE + Metal flow, native 4K warp, gameplay HUD protection | Start here for 4K on a higher-bandwidth Mac. The measurements below are **M4 Max only**. |
 | High frame rate — 1440p | 2560×1440 raw 420v, resolution-specific compact-batch model, 120 Hz pacing | A deliberate trade of capture resolution for throughput. Start at 60 Hz input for 60→120 generation. |
 | Lightweight — 1080p | 1920×1080, raw passthrough | Starting point for base M-series hardware; no 4K interpolation performance claim. |
 | 4K passthrough | No model, midpoint, or interpolation lookahead; the selected scaler still fits the window | Lowest processing delay; target audio delay is zero before manual trim. |
@@ -69,7 +70,9 @@ Audio follows the selected console input (not a room microphone) and defaults to
 
 ## Live gameplay controls
 
-In **Settings → Capture**, select 2×, 3× or 4× (`--multiplier 2|3|4`) for 30→60/90/120 FPS. A 40 FPS game in a 120 Hz carrier automatically uses 3×; native 60 FPS is capped at 2×. A detected shot change presents the new original without blending across the cut. For 4K Core ML input, `--scale 0.25|0.33|0.5` selects a compact-batch model: 960×540 for lowest latency, 1280×720 (exactly one third, padded to 1280×768) for 60→120, or 1920×1080 for maximum detail in 30 FPS games. New Pro / Max / Ultra 4K configurations default to one third; saved selections are unchanged. Photometric silhouette snapping compares colors at candidate flow locations near motion boundaries before warping the native pixels. The automatic HUD guard checks temporal stability and local contrast so a stationary background does not cut holes in an object moving across it. These are output targets, not throughput guarantees.
+In **Settings → Capture**, select 2×, 3× or 4× (`--multiplier 2|3|4`) for 30→60/90/120 FPS. A 40 FPS game in a 120 Hz carrier automatically uses 3×; native 60 FPS is capped at 2×. A detected shot change presents the new original without blending across the cut. For 4K Core ML input, `--scale 0.25|0.33|0.5` selects a compact-batch model: 960×540 for lowest latency, 1280×720 (exactly one third, padded to 1280×768) for 60→120, or 1920×1080 for maximum detail in 30 FPS games. Saved selections are unchanged. Photometric silhouette snapping compares colors at candidate flow locations near motion boundaries before warping the native pixels. The automatic HUD guard checks temporal stability and local contrast so a stationary background does not cut holes in an object moving across it. These are output targets, not throughput guarantees.
+
+The fresh 4K preset uses `--backend ane-hybrid --scale 0.375` (1440×810 flow, padded to 1472×832). Six Core ML convolution modules target the Neural Engine; Metal resamples features and warps the native image. In the [M4 Max Release benchmark](benchmarks/ane-hybrid-m4max-report.md), ⅓ and ⅜ scale delivered **120.02 and 121.16 offscreen FPS** at 60→120. Half scale delivered **59.73 and 121.17 FPS** at 30→60 and 30→120. All four measured 60 pairs with zero dropped slots; the p95 latency gates were not met.
 
 **Settings → Video → Fast-motion anti-jello fallback (AFMF-style)** is on by default. When extreme motion or inconsistent flow spans much of the frame, Vaelis shows only originals for at least two source intervals, then resumes interpolation once motion settles.
 
@@ -81,7 +84,7 @@ In **Video**, fixed pacing is the default. Optional adaptive VRR allows 48 Hz up
 
 | Source → output FPS | Flow scale | Flow | Warp | Pair flow + warp wall | First scaled generated frame wall | Offscreen FPS | Dropped slots |
 |---|---|---:|---:|---:|---:|---:|---:|
-| 60→120 | 1/3 | 9.56 / 11.48 | 0.58 / 0.64 | 10.77 / 12.79 | 12.03 / 14.11 | 120.18 | 0 |
+| 60→120 | 1/3 | 9.56 / 11.48 | 0.58 / 0.64 | 10.77 / 12.79 | 12.03 / 14.11 | 121.17 | 0 |
 | 30→60 | 1/2 | 18.74 / 20.58 | 0.73 / 0.83 | 20.38 / 22.30 | 21.88 / 23.48 | 59.91 | 0 |
 | 30→120 | 1/2 | 16.86 / 17.76 | 2.22 / 2.31 | 20.66 / 21.64 | 21.71 / 22.70 | 120.10 | 0 |
 
@@ -93,7 +96,7 @@ One third cleared the preset gate (≥119.5 offscreen FPS, zero drops, pair p95 
 |---|---:|---:|---:|
 | Isolated Core ML prediction, 100 warm calls | 5.68 / 7.73 | — | — |
 | 4K 30→60, admission through scaled midpoint, 120 pairs | 13.74 / 17.40 | 59.85 | 0 |
-| 4K 60→120, admission through flow + warp, matched 120-pair run | 8.67 / 11.86 | 120.18 | 0 |
+| 4K 60→120, admission through flow + warp, matched 120-pair run | 8.67 / 11.86 | 121.17 | 0 |
 | 4K 60→120, same metric, later 60-pair run | 7.19 / 8.22 | 119.95 | 0 |
 | Native 4K warp, later run | 0.31 / 0.34 | — | — |
 | 5K midpoint MetalFX, later run | 0.81 / 0.87 | — | — |
@@ -147,7 +150,7 @@ app=./Vaelis.app/Contents/MacOS/VaelisMVP
 swift test
 ```
 
-Audio is on by default for UVC and off for synthetic input. Use `--audio-input` and `--audio-output` with a UID or unambiguous device name, and `--audio-trim-ms` for a manual offset. Headless benchmarks have no audio or display window; the HUD protection shader path is disabled unless `--hud-protect` is supplied. Static-detail protection works even when the mask layout is Off; use `--hud-protect --hud-mask none` to test it alone in a clip export. `--model PATH` selects exactly that package. Otherwise Vaelis checks, in order, `models/weights/` under the current directory, the app's `Contents/Resources/models/weights/`, and `~/Library/Application Support/Vaelis/models/`.
+Audio is on by default for UVC (routing channels 1–2 HDMI stereo at unity gain; select `--downmix 4to2` only when mixing a 3.5 mm AUX/party-chat feed on channels 3–4) and off for synthetic input. Use `--audio-input` and `--audio-output` with a UID or unambiguous device name, and `--audio-trim-ms` for a manual offset. Headless benchmarks have no audio or display window; the HUD protection shader path is disabled unless `--hud-protect` is supplied. Static-detail protection works even when the mask layout is Off; use `--hud-protect --hud-mask none` to test it alone in a clip export. `--model PATH` selects exactly that package. Otherwise Vaelis checks, in order, `models/weights/` under the current directory, the app's `Contents/Resources/models/weights/`, and `~/Library/Application Support/Vaelis/models/`.
 
 ## Record and score a PS5 clip
 

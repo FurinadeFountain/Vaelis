@@ -3,19 +3,29 @@ import Metal
 
 public enum FlowScale: Double, Sendable, Codable {
     case half = 0.5
+    case threeEighths = 0.375
     case third = 0.3333333333333333
     case quarter = 0.25
 
-    public var label: String { self == .third ? "0.33" : String(rawValue) }
+    public var label: String {
+        switch self {
+        case .threeEighths: "0.375"
+        case .third: "0.33"
+        default: String(rawValue)
+        }
+    }
 
     public func shape(width: Int, height: Int) throws -> FlowShape {
         guard width > 0, height > 0 else { throw VaelisError.invalidFlowShape(width: width, height: height) }
-        let divisor = switch self {
-        case .half: 2
-        case .third: 3
-        case .quarter: 4
+        func scaled(_ dimension: Int) -> Int {
+            switch self {
+            case .half: (dimension - 1) / 2 + 1
+            case .third: (dimension - 1) / 3 + 1
+            case .quarter: (dimension - 1) / 4 + 1
+            // ceil(3n/8), without overflowing the intermediate product.
+            case .threeEighths: (dimension / 8) * 3 + (dimension % 8 * 3 + 7) / 8
+            }
         }
-        func scaled(_ dimension: Int) -> Int { (dimension - 1) / divisor + 1 }
         func aligned(_ dimension: Int) -> Int { ((dimension - 1) / 64 + 1) * 64 }
         let w = scaled(width)
         let h = scaled(height)
@@ -40,6 +50,7 @@ public enum FlowComputeUnits: String, Sendable {
 }
 
 public enum FlowBackend: Sendable, Equatable {
+    case aneHybrid
     case metal4ML
     case coreMLANE(FlowComputeUnits)
     case identitySynthetic

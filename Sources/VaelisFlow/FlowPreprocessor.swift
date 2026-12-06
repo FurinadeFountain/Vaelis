@@ -34,7 +34,10 @@ struct SurfacePlane {
     let texture: any MTLTexture
 
     init(device: any MTLDevice, shape: FlowShape, channels: Int) throws {
-        let w = shape.paddedWidth, h = shape.paddedHeight
+        try self.init(device: device, width: shape.paddedWidth, height: shape.paddedHeight, channels: channels)
+    }
+
+    init(device: any MTLDevice, width w: Int, height h: Int, channels: Int) throws {
         let attrs: [String: Any] = [kCVPixelBufferIOSurfacePropertiesKey as String: [:],
                                     kCVPixelBufferMetalCompatibilityKey as String: true]
         var pb: CVPixelBuffer?
@@ -66,7 +69,7 @@ struct FlowPreprocessor {
     }
 
     func encode(_ frame: CapturedFrame, spec: FlowModelSpec, into destination: Destination,
-                slot: FlowSlot, table: Int) throws {
+                slot: FlowSlot, table: Int, after stages: MTLStages = []) throws {
         try validate(frame, spec, slot.device)
         try slot.constant(Grid(spec, frame), table: table, index: 0)
         slot.bind(frame, table: table, index: 0)
@@ -79,6 +82,6 @@ struct FlowPreprocessor {
             slot.bind(plane.texture, table: table, index: 2)
             pipeline = prepSurface
         }
-        try slot.dispatch(pipeline, table: table, width: spec.shape.paddedWidth, height: spec.shape.paddedHeight)
+        try slot.dispatch(pipeline, table: table, width: spec.shape.paddedWidth, height: spec.shape.paddedHeight, after: stages)
     }
 }

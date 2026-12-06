@@ -338,7 +338,7 @@ public final class Metal4DisplayPresenter: NSObject, DisplayPresenter, NSWindowD
             append(language.text("直通输出 \(presentStr) fps", "Passthrough \(presentStr) fps"), font: titleFont, color: primary)
         case .identitySynthetic:
             append(language.text("测试直通 \(presentStr) fps", "Identity \(presentStr) fps"), font: titleFont, color: primary)
-        case .metal4ML, .coreMLANE:
+        case .metal4ML, .coreMLANE, .aneHybrid:
             if s.interpolatedFPS >= 0.5 {
                 append(language.text("实时 \(srcStr) → \(presentStr) fps", "Live \(srcStr) → \(presentStr) fps"), font: titleFont, color: primary)
             } else if s.captureFPS >= 1.0 {
@@ -426,6 +426,7 @@ public final class Metal4DisplayPresenter: NSObject, DisplayPresenter, NSWindowD
         // Line 5: Engine, features & telemetry recording indicator
         let engineTag: String
         switch s.flowBackend {
+        case .aneHybrid: engineTag = "ANE+Metal"
         case .metal4ML: engineTag = "Metal 4"
         case .coreMLANE(.cpuAndGPU): engineTag = "CoreML GPU"
         case .coreMLANE(.cpuAndNeuralEngine): engineTag = "CoreML ANE"

@@ -39,6 +39,15 @@ def resize(x, scale):
     return x if scale == 1 else F.interpolate(x, scale_factor=scale, mode="bilinear", align_corners=False)
 
 
+def trim_final_features(last_block):
+    # The last block has no successor. The last eight shuffled channels
+    # are private refinement features and never reach either output.
+    last = last_block.lastconv[0]
+    last.weight = nn.Parameter(last.weight[:, :20].contiguous())
+    last.bias = nn.Parameter(last.bias[:20].contiguous())
+    last.out_channels = 20
+
+
 class CompactHead(nn.Module):
     def __init__(self, net, height, width, pyramid, warp_class=CompactGrid, batched=False):
         super().__init__()
@@ -46,12 +55,7 @@ class CompactHead(nn.Module):
         self.batched = batched
         self.pyramid = pyramid
         self.grids = nn.ModuleList(warp_class(height, width, s) for s in pyramid[1:])
-        # The last block has no successor. The last eight shuffled channels
-        # are private refinement features and never reach either output.
-        last = getattr(net, f"block{len(pyramid)-1}").lastconv[0]
-        last.weight = nn.Parameter(last.weight[:, :20].contiguous())
-        last.bias = nn.Parameter(last.bias[:20].contiguous())
-        last.out_channels = 20
+        trim_final_features(getattr(net, f"block{len(pyramid)-1}"))
 
     def forward(self, img0, img1):
         if self.batched:

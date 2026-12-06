@@ -174,6 +174,7 @@ final class TelemetryRecorder: @unchecked Sendable {
             let elapsed = sessionStartNS > 0 ? Double(nowNS - sessionStartNS) / 1e9 : 0
             let backendName: String
             switch snapshot.flowBackend {
+            case .aneHybrid: backendName = "ANE+Metal"
             case .metal4ML: backendName = "metal4ML/GPU"
             case .coreMLANE(let u): backendName = "coreMLANE/\(u.rawValue)"
             case .identitySynthetic: backendName = "identitySynthetic"

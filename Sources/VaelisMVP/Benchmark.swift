@@ -99,7 +99,7 @@ struct BenchReport: Encodable {
     let device, os, date: String
     var rows: [BenchRow]
     let method = """
-    Live 60 Hz synthetic BGRA8/full-range input; GPU cadence detection; at most two active compute pairs and four total outstanding batches; ordered offscreen MetalFX on every generated phase and original. Four completed warmup pairs excluded per configuration. Nearest-rank p50/p95/p99. For fused runs, warp is the GPU timestamp interval around native warp. Metal flow is commit GPU duration minus warp; Core ML flow includes host-observed prediction plus GPU prep and pack. Core ML settings name allowed devices, not measured placement. Midpoint wall is admission to the first scaled generated frame (the midpoint at 2×) (includes FIFO wait); pair flow+warp wall covers admission through compute return, before FIFO delivery. FPS counts all generated and original completions per measured interval over elapsed monotonic time. Drops are missing output opportunities across the measured source-index span, including capture gaps, loss of cadence lock and admission drops. Real and midpoint are rendered back-to-back offscreen, not physical VSync presentations.
+    Live 60 Hz synthetic BGRA8/full-range input; GPU cadence detection; at most two active compute pairs and four total outstanding batches; ordered offscreen MetalFX on every generated phase and original. Four completed warmup pairs excluded per configuration. Nearest-rank p50/p95/p99. For fused runs, warp is the GPU timestamp interval around native warp. Metal flow is commit GPU duration minus warp; Core ML flow includes host-observed prediction plus GPU prep and pack. Hybrid flow is wall time across preprocess, cached frame encoding, the five ANE/Metal stages and final field readiness. Core ML settings name allowed devices, not measured placement. Midpoint wall is admission to the first scaled generated frame (the midpoint at 2×) (includes FIFO wait); pair flow+warp wall covers admission through compute return, before FIFO delivery. FPS counts all generated and original completions per measured interval over elapsed monotonic time. Drops are missing output opportunities across the measured source-index span, including capture gaps, loss of cadence lock and admission drops. Real and midpoint are rendered back-to-back offscreen, not physical VSync presentations.
     """
     var markdown: String {
         var lines = ["# Vaelis Stage 1 hardware falsification", "", "\(device) | \(os) | \(date)", "", method, "",
@@ -159,7 +159,7 @@ func benchmark(_ options: Options, _ context: Metal4Context) async throws {
     var report = BenchReport(device: context.device.name, os: ProcessInfo.processInfo.operatingSystemVersionString,
                              date: ISO8601DateFormatter().string(from: Date()), rows: [])
     for opt in matrix {
-        var row = BenchRow(track: opt.cadence == .fps30In60 ? "A" : "B", backend: opt.backend.rawValue,
+        var row = BenchRow(track: opt.cadence == .fps30In60 ? "A" : "B", backend: opt.backend == .aneHybrid ? "ANE+Metal" : opt.backend.rawValue,
                            model: opt.backend == .identity ? "identity" : opt.modelPath, input: "\(opt.width)x\(opt.height)",
                            output: "\(opt.outputWidth)x\(opt.outputHeight)", scale: opt.scale.rawValue, l1Status: "ERROR")
         if opt.multiplier != .x2 { row.track += " (\(opt.multiplier(for: opt.cadence).rawValue)×)" }

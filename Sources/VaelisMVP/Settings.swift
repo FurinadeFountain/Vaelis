@@ -56,6 +56,33 @@ struct VaelisSettingsView: View {
 
     private func reconcile(_ devices: [UVCCaptureDevice]) {
         CaptureCapabilityFilter.reconcile(&draft, device: CaptureCapabilityFilter.selectedDevice(draft.device, in: devices))
+        if draft.backend == .aneHybrid && !draft.is4K { draft.backend = .gpu }
+        if draft.backend == .aneHybrid && draft.scale == .quarter { draft.scale = .threeEighths }
+        if draft.backend != .aneHybrid && draft.scale == .threeEighths { draft.scale = .third }
+        if !selectableScales.contains(draft.scale) { draft.scale = .quarter }
+    }
+
+    private var selectableScales: [FlowScale] {
+        if draft.backend == .aneHybrid { return [.third, .threeEighths, .half] }
+        // Always show the production profiles, plus matching optional exports.
+        return [.quarter, .third, .half].filter { scale in
+            if scale == .quarter || (draft.is4K && draft.backend.units != nil) { return true }
+            var option = draft
+            option.scale = scale
+            if scale != draft.scale { option.model = nil }
+            return FileManager.default.fileExists(atPath: option.modelPath)
+        }
+    }
+
+    private func scaleLabel(_ scale: FlowScale) -> String {
+        let detail: String = switch scale {
+        case .quarter: lang.text("超低延迟", "Lowest latency")
+        case .third: lang.text("超稳轻载", "Light load")
+        case .threeEighths: lang.text("4K60→120 高清推荐", "4K60→120 quality")
+        case .half: lang.text("4K30 最高画质", "Highest quality for 4K30")
+        }
+        let label = scale == .half ? "0.50" : scale.label
+        return "\(label)× (\(flowSize(scale)) · \(detail))"
     }
 
     private func captureBinding<T>(_ key: WritableKeyPath<Options, T>) -> Binding<T> {
@@ -143,11 +170,19 @@ struct VaelisSettingsView: View {
                         Text(lang.text("原生 60 帧/秒", "60 unique frames/s")).tag(CadenceMode.fps60Native)
                     }
                 }
-                Picker(lang.text("插帧引擎", "Frame generation"), selection: $draft.backend) {
-                    Text(lang.text("CoreML GPU（推荐）", "Core ML GPU")).tag(Backend.gpu)
+                Picker(lang.text("插帧引擎", "Frame generation"), selection: Binding(get: { draft.backend }, set: {
+                    let scale = draft.scale
+                    draft.backend = $0
+                    draft.scale = scale
+                    reconcile(app.cameras)
+                })) {
+                    if draft.is4K {
+                        Text(lang.text("ANE + Metal 异构（推荐，超低 GPU 占用）", "ANE + Metal Hybrid (recommended, low GPU)")).tag(Backend.aneHybrid)
+                    }
+                    Text("Core ML GPU").tag(Backend.gpu)
                     Text("Metal 4 ML").tag(Backend.metal4)
                     Text(lang.text("零延迟直通（不插帧）", "Passthrough (no flow or warp)")).tag(Backend.passthrough)
-                    if ![.gpu, .metal4, .passthrough].contains(draft.backend) { Text(draft.backend.rawValue).tag(draft.backend) }
+                    if ![.aneHybrid, .gpu, .metal4, .passthrough].contains(draft.backend) { Text(draft.backend.rawValue).tag(draft.backend) }
                 }
                 Picker(lang.text("插帧倍率", "Interpolation multiplier"), selection: $draft.multiplier) {
                     Text("2× (30→60 / 60→120)").tag(InterpolationMultiplier.x2)
@@ -155,9 +190,7 @@ struct VaelisSettingsView: View {
                     Text("4× (30→120)").tag(InterpolationMultiplier.x4)
                 }.disabled(draft.backend == .passthrough)
                 Picker(lang.text("光流尺度", "Flow scale"), selection: $draft.scale) {
-                    Text(lang.text("0.25×（\(flowSize(.quarter)) · 超低延迟）", "0.25× (\(flowSize(.quarter)) · Lowest latency)")).tag(FlowScale.quarter)
-                    Text(lang.text("0.33×（\(flowSize(.third)) · 抗果冻推荐 · 4K60→120）", "0.33× (\(flowSize(.third)) · Anti-jello · 4K60→120)")).tag(FlowScale.third)
-                    Text(lang.text("0.50×（\(flowSize(.half)) · 最高画质 · 适合 4K30→60/120）", "0.50× (\(flowSize(.half)) · Max quality · 4K30)")).tag(FlowScale.half)
+                    ForEach(selectableScales, id: \.self) { scale in Text(scaleLabel(scale)).tag(scale) }
                 }.disabled(draft.backend == .passthrough)
                 if draft.scale != .quarter && draft.backend != .passthrough {
                     Text(lang.text("所需模型：", "Required model: ") + draft.modelName)
@@ -394,10 +427,10 @@ struct VaelisSettingsView: View {
                 route(true)
                 route(false)
                 Picker(lang.text("声道混音", "Downmix"), selection: live(\.downmix, then: app.updateAudioStatus)) {
-                    Text(lang.text("自动适配", "Automatic")).tag(DownmixSelection.auto)
+                    Text(lang.text("自动（声道 1–2 主立体声）", "Automatic (Ch 1–2 HDMI stereo)")).tag(DownmixSelection.auto)
                     Text(lang.text("仅声道 1–2", "Channels 1–2")).tag(DownmixSelection.ch12)
                     Text(lang.text("仅声道 3–4", "Channels 3–4")).tag(DownmixSelection.ch34)
-                    Text(lang.text("4 声道混音为立体声", "4 channels → stereo")).tag(DownmixSelection.fourToTwo)
+                    Text(lang.text("4 声道混音为立体声（含 3.5 mm 语音）", "4 channels → stereo (mix AUX 3–4)")).tag(DownmixSelection.fourToTwo)
                     Text(lang.text("单声道合并", "Mono")).tag(DownmixSelection.mono)
                 }
             }

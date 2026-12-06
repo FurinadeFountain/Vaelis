@@ -40,7 +40,7 @@ import VaelisCore
 }
 
 @Test func flowScaleRoundTrips() throws {
-    for scale in [FlowScale.quarter, .third, .half] {
+    for scale in [FlowScale.quarter, .third, .threeEighths, .half] {
         let data = try JSONEncoder().encode(scale)
         #expect(try JSONDecoder().decode(FlowScale.self, from: data) == scale)
     }
@@ -51,6 +51,8 @@ import VaelisCore
 @Test func alignedStaticShapes() throws {
     let cases: [(Int, Int, FlowScale, [Int])] = [
         (3840, 2160, .third, [1280, 720, 1280, 768]),
+        (3840, 2160, .threeEighths, [1440, 810, 1472, 832]),
+        (17, 9, .threeEighths, [7, 4, 64, 64]),
         (3840, 2160, .half, [1920, 1080, 1920, 1088]),
         (3840, 2160, .quarter, [960, 540, 960, 576]),
         (2560, 1440, .half, [1280, 720, 1280, 768]),

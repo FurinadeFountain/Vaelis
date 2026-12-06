@@ -61,9 +61,9 @@ struct Kernels: Sendable {
     let context: Metal4Context
     let library: any MTLLibrary
 
-    init(_ context: Metal4Context) throws {
+    init(_ context: Metal4Context, source: String = FlowShaders.source, name: String = "VaelisFlow") throws {
         self.context = context
-        library = try context.makeLibrary(source: FlowShaders.source, name: "VaelisFlow")
+        library = try context.makeLibrary(source: source, name: name)
     }
 
     func pipeline(_ name: String, warpKind: UInt32? = nil) throws -> any MTLComputePipelineState {
