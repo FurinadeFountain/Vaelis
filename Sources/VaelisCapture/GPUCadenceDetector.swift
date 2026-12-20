@@ -15,6 +15,7 @@ public actor GPUCadenceDetector: CadenceDetector {
     private var lastSlot: (index: UInt64, presentation: UInt64, acquisition: UInt64)?
     private var lastSlotDuration: Double?
     private var generation: UInt64 = 0
+    private(set) var cacheHits: UInt64 = 0
 
     public init(context: Metal4Context, sceneCutThreshold: Double = 0.22, sceneCutChangedRatio: Double = 0.45) throws {
         try self.init(context: context, threshold: 0.001, rejectQuantizationNoise: true,
@@ -70,35 +71,47 @@ public actor GPUCadenceDetector: CadenceDetector {
     public func evaluate(previous: CapturedFrame?, current: CapturedFrame) async throws -> CadenceDecision {
         guard let previous, let lastSlot,
               previous.frameIndex == lastSlot.index, previous.presentationTimeNs == lastSlot.presentation,
-              previous.captureHostTimeNs == lastSlot.acquisition, previous.frameIndex < UInt64.max,
-              current.frameIndex == previous.frameIndex + 1,
+              previous.captureHostTimeNs == lastSlot.acquisition,
+              current.frameIndex > previous.frameIndex,
               current.presentationTimeNs > previous.presentationTimeNs,
               current.width == previous.width, current.height == previous.height,
               current.pixelFormat == previous.pixelFormat, current.colorRange == previous.colorRange,
               current.captureShaderLayout == previous.captureShaderLayout else {
             return beginSequence(at: current)
         }
-        let width = current.width, height = current.height
+        let indexDelta = current.frameIndex - previous.frameIndex
         let duration = Double(current.presentationTimeNs - previous.presentationTimeNs)
-        // A source can jump forward in media time without its delegate receiving
-        // didDrop. A missing capture slot is not evidence of new content.
-        if let prior = lastSlotDuration, duration > prior * 1.5 || duration < prior / 1.5 {
+        let prior = lastSlotDuration ?? duration
+        if indexDelta > 4 || duration > prior * 4.5 || duration < prior / 2 {
             return beginSequence(at: current)
         }
-        let params = SIMD4(current.captureShaderLayout, current.colorRange == .fullRange ? 1 : 0, UInt32(width), UInt32(height))
-        let workers = min(65_536, ((width * height + 255) / 256) * 256)
-        let epoch = generation
-        let submission = try await gpu.dispatch(textures: [previous.textures[0], current.textures[0]],
-                                   parameters: params, inputs: [previous, current],
-                                   grid: .init(width: workers, height: 1, depth: 1), group: .init(width: 256, height: 1, depth: 1), reduce: true)
-        // A reset during GPU execution invalidates this entire observation.
-        guard epoch == generation else { return Self.first }
+        // An isolated loss breaks the pattern, not the transport clock. Never
+        // compare across it or use the gapped interval as the next baseline.
+        if indexDelta > 1 || duration > prior * 1.5 || duration < prior / 1.5 {
+            clearPatternEvidence()
+            self.lastSlot = (current.frameIndex, current.presentationTimeNs, current.captureHostTimeNs)
+            return CadenceDecision(mode: mode, isDuplicateOfPrevious: false, lumaMeanAbsDiff: 0, shouldInterpolate: false)
+        }
+        let differencePass = CaptureDifference(current)
+        let result: SIMD4<Float>
+        if let cached = CaptureDifferenceCache.take(previous: previous, current: current,
+                                                    deviceID: gpu.device.registryID, pass: differencePass) {
+            cacheHits &+= 1
+            result = cached
+        } else {
+            let epoch = generation
+            result = try await gpu.dispatch(textures: [previous.textures[0], current.textures[0]],
+                                            parameters: differencePass.parameters, inputs: [previous, current],
+                                            grid: differencePass.grid, group: differencePass.group, reduce: true).result
+            // A reset during GPU execution invalidates this entire observation.
+            guard epoch == generation else { return Self.first }
+        }
         lastSlotDuration = duration
-        let measured = Double(submission.result.x)
+        let measured = Double(result.x)
         // Parallel floating-point summation may round slightly above one.
         let difference = min(1, measured)
         self.lastSlot = (current.frameIndex, current.presentationTimeNs, current.captureHostTimeNs)
-        let changedRatio = Double(submission.result.w)
+        let changedRatio = Double(result.w)
         if difference >= 0.35 || (difference >= sceneCutThreshold && changedRatio >= sceneCutChangedRatio) {
             clearPatternEvidence()
             return CadenceDecision(mode: mode, isDuplicateOfPrevious: false, lumaMeanAbsDiff: difference,
@@ -111,8 +124,8 @@ public actor GPUCadenceDetector: CadenceDetector {
         // A signed/absolute ratio <= 0.6 requires at least one fifth of
         // the measured change to have each sign (after local reduction).
         let noiseLike = rejectQuantizationNoise && difference <= 2.1 / 219
-            && Double(submission.result.y) <= difference * 0.6
-            && Double(submission.result.z) <= duplicateThreshold * 0.25
+            && Double(result.y) <= difference * 0.6
+            && Double(result.z) <= duplicateThreshold * 0.25
         let duplicate = difference <= duplicateThreshold || noiseLike
         distinctRun = duplicate ? 0 : min(3, distinctRun + 1)
         if duplicate {
@@ -128,7 +141,7 @@ public actor GPUCadenceDetector: CadenceDetector {
         // produced them. Keep the previous lock until a competing pattern wins.
         if distinctRun == 3 {
             mode = .fps60Native
-        } else if completedTriplets == 2 {
+        } else if completedTriplets == 2 && duration <= 11_000_000 {
             mode = .fps40In120
         } else if duplicateRun == 1 && previousDuplicateRun == 1 {
             mode = .fps30In60

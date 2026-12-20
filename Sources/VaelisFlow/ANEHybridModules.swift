@@ -92,7 +92,9 @@ struct HybridInputBuffer {
 
     init(device: any MTLDevice, shape: [Int]) throws {
         let width = shape[3], rows = shape[2] * shape[1]
-        let pitch = (width * 2 + 255) / 256 * 256
+        // ANE requires 64-byte row alignment; 256-byte padding makes 1472/736/960-wide
+        // inputs non-contiguous and triggers expensive Core ML / ANE row-stride copies.
+        let pitch = (width * 2 + 63) / 64 * 64
         let page = Int(getpagesize())
         let bytes = (pitch * rows + page - 1) / page * page
         let attrs: [CFString: Any] = [kIOSurfaceWidth: width, kIOSurfaceHeight: rows,
@@ -130,6 +132,8 @@ struct HybridPrediction {
         options.outputBackings = [contract.output.name: output.array]
     }
 
+    // Execute synchronously on the estimator's userInteractive serial executor:
+    // avoids 6x Core ML async queue hops and ANE contention between overlapping pairs.
     func run() throws {
         let result = try model.model.prediction(from: provider, options: options)
         let array = result.featureValue(for: model.module.output.name)?.multiArrayValue

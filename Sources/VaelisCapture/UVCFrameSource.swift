@@ -98,6 +98,8 @@ actor UVCIngestRing {
 
     private let converter: YCbCrConverter
     private let slots: [Slot]
+    private weak var previousRGB: CapturedFrame?
+    private var previousInputLayout: UInt32?
     private var cursor = 0
     private var ditherRemoval: Bool
     private var restoration: CaptureRestorationMode
@@ -107,7 +109,7 @@ actor UVCIngestRing {
          outputFormat: MTLPixelFormat = .bgra8Unorm,
          restoration: CaptureRestorationMode = .off,
          isMJPEG: Bool = false, ditherRemoval: Bool = false) throws {
-        let converter = try YCbCrConverter(context: context)
+        let converter = try YCbCrConverter(context: context, fuseDifference: true)
         self.converter = converter
         self.ditherRemoval = ditherRemoval
         self.restoration = restoration
@@ -146,8 +148,22 @@ actor UVCIngestRing {
         guard let slot = available else { return nil }
         slot.writing = true
         defer { slot.writing = false }
-        let rgb = try await converter.convert(frame, into: slot.texture, restoration: restoration, isMJPEG: isMJPEG, ditherRemoval: ditherRemoval)
+        // Promote the weak lease only after reclamation. The submission holds
+        // the previous reader through feedback, never between ingests.
+        let previous = previousRGB.flatMap { prior -> CapturedFrame? in
+            guard prior.frameIndex < frame.frameIndex, frame.frameIndex - prior.frameIndex == 1,
+                  prior.presentationTimeNs < frame.presentationTimeNs,
+                  prior.width == frame.width, prior.height == frame.height,
+                  prior.colorRange == frame.colorRange, previousInputLayout == frame.captureShaderLayout,
+                  prior.textures[0].pixelFormat == slot.texture.pixelFormat,
+                  prior.textures[0].device.registryID == slot.texture.device.registryID else { return nil }
+            return prior
+        }
+        let rgb = try await converter.convert(frame, into: slot.texture, restoration: restoration, isMJPEG: isMJPEG,
+                                              ditherRemoval: ditherRemoval, differenceFrom: previous)
         slot.reader = rgb
+        previousRGB = rgb
+        previousInputLayout = frame.captureShaderLayout
         return rgb
     }
 }

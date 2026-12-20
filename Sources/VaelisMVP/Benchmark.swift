@@ -118,6 +118,11 @@ struct BenchReport: Encodable {
 }
 
 func benchmark(_ options: Options, _ context: Metal4Context) async throws {
+    // Match LiveApp's latency-critical QoS policy so macOS does not step down
+    // P-core/ANE clocks mid-benchmark during 30 Hz inter-frame idle windows.
+    let activity = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled, .latencyCritical],
+                                                         reason: "Vaelis hardware latency benchmark")
+    defer { ProcessInfo.processInfo.endActivity(activity) }
     var matrix: [Options] = []
     if options.single { matrix = [options] }
     else {

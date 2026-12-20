@@ -1,17 +1,23 @@
 import AVFoundation
 import CoreAudio
 import Foundation
+import Synchronization
 import Testing
 @testable import VaelisAudio
 
 private final class TestEndpoint: AudioEndpoint {
     let device: ConsoleAudioDevice
-    let ioFrames = 128
-    let lastCallbackFrames = 128
+    let ioFrames: Int
+    let inputQuantum: Int
+    var lastCallbackFrames: Int { ioFrames }
     let bufferRequestStatus: OSStatus = noErr
     let lastRenderError: OSStatus = noErr
     private(set) var started = false
-    init(_ device: ConsoleAudioDevice) { self.device = device }
+    init(_ device: ConsoleAudioDevice, ioFrames: Int, inputQuantum: Int) {
+        self.device = device
+        self.ioFrames = ioFrames
+        self.inputQuantum = inputQuantum
+    }
     func start() { started = true }
     func stop() { started = false }
 }
@@ -27,24 +33,158 @@ private func fixture(_ id: AudioDeviceID, _ uid: String, _ name: String, input: 
     var defaultOutput: AudioDeviceID = 0
     var listeners: [AudioPropertyKey: @MainActor @Sendable () -> Void] = [:]
     var units = [TestEndpoint]()
+    var bufferFrames: [AudioDeviceID: Int] = [:]
     func backend() -> AudioHardwareBackend {
         var backend = AudioHardwareBackend()
         backend.devices = { self.devices }
         backend.defaultOutput = { self.defaultOutput }
         backend.listen = { key, handler in self.listeners[key] = handler; return NSObject() }
-        backend.endpoint = { device, _, _, _, _ in
-            let unit = TestEndpoint(device)
+        backend.bufferFrames = { self.bufferFrames[$0, default: 128] }
+        backend.endpoint = { device, _, _, _, quantum in
+            let unit = TestEndpoint(device, ioFrames: self.bufferFrames[device.id, default: 128], inputQuantum: quantum)
             self.units.append(unit)
             return unit
         }
         return backend
     }
-    func notify(_ selector: AudioObjectPropertySelector, on id: AudioDeviceID = HAL.system) {
-        listeners[.init(id: id, selector: selector)]?()
+    func notify(_ selector: AudioObjectPropertySelector, on id: AudioDeviceID = HAL.system,
+                scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) {
+        listeners[.init(id: id, selector: selector, scope: scope)]?()
+    }
+}
+
+/// Block the first output's construction until MainActor has superseded it.
+/// Unlike SimulatedHAL, this probe never shares endpoint references with the test.
+private final class BackgroundHAL: Sendable {
+    struct Trace: Sendable {
+        var onMain = false
+        var constructed = 0
+        var disposed = 0
+        var started = [String]()
+        var consumers = 0
+        var maxConsumers = 0
+        var enumerations = 0
+        var notify: (@Sendable () -> Void)?
+        var blocked = false
+        var timedOut = false
+    }
+    let trace = Mutex(Trace())
+    let resume = DispatchSemaphore(value: 0)
+
+    func record(_ event: (inout Trace) -> Void) {
+        trace.withLock {
+            $0.onMain = $0.onMain || Thread.isMainThread
+            event(&$0)
+        }
+    }
+
+    private final class Endpoint: AudioEndpoint {
+        let device: ConsoleAudioDevice
+        let probe: BackgroundHAL
+        let ioFrames = 128, lastCallbackFrames = 128
+        let bufferRequestStatus = noErr, lastRenderError = noErr
+        private var running = false
+
+        init(_ device: ConsoleAudioDevice, probe: BackgroundHAL) {
+            self.device = device
+            self.probe = probe
+            probe.record { $0.constructed += 1 }
+        }
+
+        func start() {
+            running = true
+            probe.record {
+                $0.started.append(device.uid)
+                if device.outputChannelCount > 0 {
+                    $0.consumers += 1
+                    $0.maxConsumers = max($0.maxConsumers, $0.consumers)
+                }
+            }
+        }
+
+        func stop() {
+            probe.record {
+                if running && device.outputChannelCount > 0 { $0.consumers -= 1 }
+            }
+            running = false
+        }
+
+        deinit { probe.record { $0.disposed += 1 } }
+    }
+
+    func backend() -> AudioHardwareBackend {
+        var backend = AudioHardwareBackend()
+        backend.devices = {
+            self.record { $0.enumerations += 1 }
+            return [fixture(2, "old", "Old", input: 2), fixture(3, "new", "New", input: 4),
+                    fixture(4, "out", "Speakers", output: 2)]
+        }
+        backend.defaultOutput = { self.record { _ in }; return 4 }
+        backend.bufferFrames = { _ in self.record { _ in }; return 128 }
+        backend.listen = { key, handler in
+            self.record {
+                if key.selector == kAudioHardwarePropertyDevices { $0.notify = handler }
+            }
+            return NSObject()
+        }
+        backend.endpoint = { device, direction, _, _, _ in
+            let endpoint = Endpoint(device, probe: self)
+            if direction == .output && self.trace.withLock({ $0.constructed == 2 }) {
+                self.record { $0.blocked = true }
+                if self.resume.wait(timeout: .now() + 5) == .timedOut {
+                    self.record { $0.timedOut = true }
+                }
+            }
+            return endpoint
+        }
+        return backend
     }
 }
 
 @Suite struct AudioRoutingTests {
+    @Test @MainActor func backgroundControlPlaneCancelsBlockedSetupAndSerializesRestarts() async throws {
+        let hal = BackgroundHAL()
+        let engine = CoreAudioPassthroughEngine(hardware: hal.backend(), backgroundControl: true)
+        defer { hal.resume.signal(); engine.stop() }
+        try engine.start(inputUID: "old")
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !hal.trace.withLock({ $0.blocked }) && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        try #require(hal.trace.withLock { $0.blocked })
+        let stale = try #require(hal.trace.withLock { $0.notify })
+        engine.stop()
+        #expect(engine.state == .stopped)
+        try engine.start(inputUID: "new")
+        engine.isMuted = true
+        engine.setVideoTiming(.fps40To120)
+        hal.resume.signal()
+        await engine.drainControlQueue()
+        #expect(engine.status.inputDeviceName == "New" && engine.state == .running)
+        #expect(engine.status.isMuted && engine.status.targetDelayMs == 25)
+        let first = hal.trace.withLock { $0 }
+        #expect(!first.timedOut && first.started == ["out", "new"])
+        #expect(first.disposed == 2 && first.consumers == 1)
+
+        stale()
+        let live = try #require(first.notify)
+        live()
+        await engine.drainControlQueue()
+        #expect(hal.trace.withLock { $0.enumerations } == 3)
+        engine.stop()
+        try engine.start(inputUID: "new")
+        live()
+        await engine.drainControlQueue()
+        #expect(engine.state == .running)
+        engine.stop()
+        await engine.drainControlQueue()
+        let final = hal.trace.withLock { $0 }
+        #expect(!final.onMain && final.enumerations == 4)
+        #expect(final.maxConsumers == 1 && final.consumers == 0)
+        #expect(final.constructed == 6 && final.disposed == final.constructed)
+        #expect(engine.state == .stopped)
+    }
+
     @Test @MainActor func unplugReplugPinsInputUIDAndFollowsDefaultOutput() throws {
         let card = fixture(21, "card", "Live Gamer Ultra 2.1-Audio", input: 4)
         let spare = fixture(22, "spare", "USB HDMI", input: 2)
@@ -94,6 +234,66 @@ private func fixture(_ id: AudioDeviceID, _ uid: String, _ name: String, input: 
         hal.notify(kAudioHardwarePropertyDevices)
         #expect(engine.status.outputDeviceName == "Headphones")
         engine.stop()
+    }
+
+    @Test @MainActor func offlineUIDsWaitForBothPinnedDevicesAtStartup() throws {
+        let hal = SimulatedHAL()
+        hal.devices = [fixture(2, "spare", "USB HDMI", input: 2), fixture(3, "default", "Speakers", output: 2)]
+        hal.defaultOutput = 3
+        let engine = CoreAudioPassthroughEngine(hardware: hal.backend())
+        defer { engine.stop() }
+        try engine.start(inputUID: "saved-input", outputUID: "saved-output")
+        #expect(engine.state == .waitingForDevice("saved-input") && hal.units.isEmpty)
+        hal.devices.append(fixture(4, "saved-input", "Capture", input: 4))
+        hal.notify(kAudioHardwarePropertyDevices)
+        #expect(engine.state == .waitingForDevice("saved-output") && hal.units.isEmpty)
+        hal.devices.append(fixture(5, "saved-output", "Display", output: 2))
+        hal.notify(kAudioHardwarePropertyDevices)
+        #expect(engine.state == .running && hal.units.map(\.device.id) == [4, 5])
+        #expect(hal.units.allSatisfy { $0.started })
+    }
+
+    @Test @MainActor func scopedLayoutNotificationsOnlyRebuildChangedEndpoints() throws {
+        let hal = SimulatedHAL()
+        hal.devices = [fixture(2, "hdmi", "USB HDMI", input: 4), fixture(3, "out", "Speakers", output: 2)]
+        hal.defaultOutput = 3
+        let engine = CoreAudioPassthroughEngine(hardware: hal.backend())
+        defer { engine.stop() }
+        try engine.start()
+        for (device, scope) in [(hal.devices[0], kAudioDevicePropertyScopeInput), (hal.devices[1], kAudioDevicePropertyScopeOutput)] {
+            let buffer = AudioPropertyKey(id: device.id, selector: kAudioDevicePropertyBufferFrameSize)
+            #expect(hal.listeners[buffer] != nil && buffer.address.mScope == kAudioObjectPropertyScopeGlobal)
+            hal.notify(buffer.selector, on: device.id)
+            for selector in [kAudioDevicePropertyStreams, kAudioDevicePropertyStreamConfiguration] {
+                let key = AudioPropertyKey(id: device.id, selector: selector, scope: scope)
+                #expect(hal.listeners[key] != nil && key.address.mScope == scope)
+                hal.notify(selector, on: device.id, scope: scope)
+            }
+        }
+        #expect(hal.units.count == 2 && hal.units.allSatisfy { $0.started })
+
+        hal.bufferFrames[3] = 256
+        hal.notify(kAudioDevicePropertyBufferFrameSize, on: 3)
+        #expect(engine.status.outputIOFrames == 256 && hal.units.count == 3)
+        #expect(hal.units[0].started && !hal.units[1].started)
+        hal.bufferFrames[2] = 512
+        hal.notify(kAudioDevicePropertyBufferFrameSize, on: 2)
+        hal.notify(kAudioDevicePropertyBufferFrameSize, on: 2)
+        #expect(engine.status.inputIOFrames == 512 && hal.units.count == 5)
+        #expect(hal.units.last?.inputQuantum == 512 && !hal.units[0].started)
+
+        hal.devices[1] = fixture(3, "out", "Speakers", output: 1)
+        hal.notify(kAudioDevicePropertyStreams, on: 3, scope: kAudioDevicePropertyScopeOutput)
+        #expect(hal.units.count == 6 && hal.units.last?.device.outputChannelCount == 1)
+        hal.devices[0] = fixture(2, "hdmi", "USB HDMI", input: 2)
+        hal.notify(kAudioDevicePropertyStreamConfiguration, on: 2, scope: kAudioDevicePropertyScopeInput)
+        #expect(engine.status.inputChannels == 2 && hal.units.count == 8)
+        hal.devices[0] = fixture(2, "hdmi", "USB HDMI", input: 0)
+        hal.notify(kAudioDevicePropertyStreams, on: 2, scope: kAudioDevicePropertyScopeInput)
+        #expect(engine.state == .waitingForDevice("hdmi") && hal.units.allSatisfy { !$0.started })
+        hal.devices[0] = fixture(2, "hdmi", "USB HDMI", input: 4)
+        hal.notify(kAudioDevicePropertyStreams, on: 2, scope: kAudioDevicePropertyScopeInput)
+        #expect(engine.state == .running && engine.status.inputChannels == 4)
     }
 
     @Test @MainActor func partialStartFailureCleansUpAndNewNotificationRetries() throws {
@@ -234,6 +434,7 @@ private func fixture(_ id: AudioDeviceID, _ uid: String, _ name: String, input: 
             print("Muted passthrough: requested \(preferred.map(String.init) ?? "unchanged"), software delay \(passthrough.measuredDelayMs) ms; cumulative underruns/overruns \(passthrough.underruns)/\(passthrough.overruns)")
             #expect(passthrough.underruns == 0 && passthrough.overruns == 0)
             engine.stop()
+            await engine.drainControlQueue()
             #expect(try sizes() == original)
         }
     }

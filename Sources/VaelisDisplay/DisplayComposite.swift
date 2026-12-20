@@ -250,21 +250,21 @@ final class DisplayComposite {
                               float3(0, 0, 0.910520)) * linear;
             // P3 vibrance applies only above the EDR knee (lift > 0). It leaves below-knee
             // shadows, midtones and skin tones, as well as all D65 neutrals, bit-exact.
-            if (c.flags.z == 3 && !baseline && c.tone.w > 0.001 && lift > 0.0) {
+            if (c.flags.z == 3 && !baseline && c.tone.w > 0.001 && lift > 0.0 && any(code != code.xxx)) {
                 float yP3 = dot(linear, float3(0.228975, 0.691739, 0.079287));
-                float3 chroma = linear - float3(yP3);
-                float satBoost = 1.0 + c.tone.w * lift;
-                float3 expanded = float3(yP3) + chroma * satBoost;
-                float minComp = min(expanded.r, min(expanded.g, expanded.b));
-                if (minComp < 0.0 && yP3 > 1e-5) {
-                    float scale = yP3 / (yP3 - minComp);
-                    expanded = float3(yP3) + (expanded - float3(yP3)) * scale;
+                if (yP3 > 1e-5 && yP3 < c.tone.z) {
+                    float3 chroma = linear - float3(yP3);
+                    // The most negative and most positive slopes hit the two
+                    // gamut faces first. Limit chroma, never the entire RGB vector.
+                    float lo = min3(chroma.r, chroma.g, chroma.b);
+                    float hi = max3(chroma.r, chroma.g, chroma.b);
+                    float satBoost = 1.0 + c.tone.w * lift;
+                    float maxScale = lo < 0 ? yP3 / -lo : satBoost;
+                    if (hi > 0) maxScale = min(maxScale, (c.tone.z - yP3) / hi);
+                    float applied = min(satBoost, maxScale);
+                    linear = float3(yP3) + chroma * applied;
                 }
-                linear = max(expanded, float3(0.0));
-                float maxP3 = max(linear.r, max(linear.g, linear.b));
-                if (maxP3 > c.tone.z) {
-                    linear *= (c.tone.z / maxP3);
-                }
+                linear = clamp(linear, float3(0.0), float3(c.tone.z));
             }
         }
         float3 result = linear;

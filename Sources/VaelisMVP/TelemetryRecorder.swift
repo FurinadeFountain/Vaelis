@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import VaelisCore
 import VaelisDisplay
 
@@ -38,6 +39,7 @@ final class TelemetryRecorder: @unchecked Sendable {
         let pendingDiscarded: UInt64
         let notPresented: UInt64
         let deferredSubmissions: UInt64
+        let expiredFrames: UInt64
     }
 
     struct SampleRecord: Encodable, Sendable {
@@ -54,6 +56,8 @@ final class TelemetryRecorder: @unchecked Sendable {
         let warpMs: Double
         let metalFXMs: Double
         let displayGpuMs: Double?
+        let queueAgeMs: Double?
+        let captureToPresentedMs: Double?
         let computeMs: Double
         let totalMs: Double
         let budgetMs: Double
@@ -68,6 +72,7 @@ final class TelemetryRecorder: @unchecked Sendable {
         let inputHeight: Int
         let drawableWidth: Int
         let drawableHeight: Int
+        let sourceFourCC: String?
         let pixelFormat: String
         let colorRange: String
         let backend: String
@@ -99,8 +104,16 @@ final class TelemetryRecorder: @unchecked Sendable {
     private var fileHandle: FileHandle?
     private var currentFileURL: URL?
     private var sessionStartNS: UInt64 = 0
-    private var lastWriteNS: UInt64 = 0
-    private var active = false
+    private var writerGeneration: UInt64 = 0
+
+    // Serialize admission and enqueue together, never file IO. Failed writes
+    // from an old session must not disarm a newer, already queued start.
+    private struct Gate {
+        var generation: UInt64 = 0
+        var active = false
+        var lastWriteNS: UInt64 = 0
+    }
+    private let gate = Mutex(Gate())
 
     init(directory: URL = TelemetryRecorder.defaultLogDirectory,
          maxSessionFiles: Int = 20,
@@ -111,124 +124,149 @@ final class TelemetryRecorder: @unchecked Sendable {
     }
 
     deinit {
-        stop()
+        // Queued work retains self; its final release can be on the writer queue.
+        closeLocked()
     }
 
     var directoryURL: URL { logDirectory }
 
     func startSession(meta: SessionMeta) {
-        // Timestamp the request before dispatch, just as record() does. File
-        // creation can finish after the first sample has already been queued.
-        let startNS = DispatchTime.now().uptimeNanoseconds
-        queue.async { [self] in
-            closeLocked()
-            do {
-                try FileManager.default.createDirectory(at: logDirectory, withIntermediateDirectories: true)
-                let formatter = DateFormatter()
-                formatter.locale = Locale(identifier: "en_US_POSIX")
-                formatter.dateFormat = "yyyyMMdd-HHmmss"
-                let stamp = formatter.string(from: Date())
-                let filename = "session-\(stamp).jsonl"
-                let fileURL = logDirectory.appendingPathComponent(filename)
-                if !FileManager.default.fileExists(atPath: fileURL.path) {
-                    FileManager.default.createFile(atPath: fileURL.path, contents: nil)
-                }
-                let handle = try FileHandle(forWritingTo: fileURL)
-                try handle.seekToEnd()
-                fileHandle = handle
-                currentFileURL = fileURL
-                sessionStartNS = startNS
-                lastWriteNS = 0
-                active = true
-
-                // Refresh `latest.jsonl` symlink atomically
-                let latestURL = logDirectory.appendingPathComponent("latest.jsonl")
-                try? FileManager.default.removeItem(at: latestURL)
-                try? FileManager.default.createSymbolicLink(at: latestURL, withDestinationURL: fileURL)
-
-                writeJSONLineLocked(meta)
-                pruneOldSessionsLocked()
-            } catch {
-                FileHandle.standardError.write(Data("Vaelis: telemetry log init failed: \(error)\n".utf8))
-                active = false
+        gate.withLock { state in
+            state.generation &+= 1
+            state.active = true
+            state.lastWriteNS = 0
+            let generation = state.generation
+            let startNS = DispatchTime.now().uptimeNanoseconds
+            queue.async { [self] in
+                openLocked(meta: meta, startNS: startNS, generation: generation)
             }
+        }
+    }
+
+    private func openLocked(meta: SessionMeta, startNS: UInt64, generation: UInt64) {
+        closeLocked()
+        writerGeneration = generation
+        do {
+            try FileManager.default.createDirectory(at: logDirectory, withIntermediateDirectories: true)
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.dateFormat = "yyyyMMdd-HHmmss"
+            let stamp = formatter.string(from: Date())
+            let filename = "session-\(stamp).jsonl"
+            let fileURL = logDirectory.appendingPathComponent(filename)
+            if !FileManager.default.fileExists(atPath: fileURL.path) {
+                FileManager.default.createFile(atPath: fileURL.path, contents: nil)
+            }
+            let handle = try FileHandle(forWritingTo: fileURL)
+            try handle.seekToEnd()
+            fileHandle = handle
+            currentFileURL = fileURL
+            sessionStartNS = startNS
+
+            // Refresh `latest.jsonl` symlink atomically
+            let latestURL = logDirectory.appendingPathComponent("latest.jsonl")
+            try? FileManager.default.removeItem(at: latestURL)
+            try? FileManager.default.createSymbolicLink(at: latestURL, withDestinationURL: fileURL)
+
+            writeJSONLineLocked(meta)
+            pruneOldSessionsLocked()
+        } catch {
+            FileHandle.standardError.write(Data("Vaelis: telemetry log init failed: \(error)\n".utf8))
+            disableFailedSessionLocked()
         }
     }
 
     func record(snapshot: PipelineTelemetrySnapshot,
                 upstream: UpstreamSample,
                 displayGpuMs: Double?,
+                sourceFourCC: String? = nil,
+                queueAgeMs: Double? = nil,
+                captureToPresentedMs: Double? = nil,
                 pacingCounters: DisplayPacingCounters,
                 edrEnabled: Bool,
                 splitEnabled: Bool,
                 audioDelayMs: Double?,
                 audioCallbackFrames: CallbackFrames?,
                 windowUnoccluded: Bool) {
-        let nowNS = DispatchTime.now().uptimeNanoseconds
-        queue.async { [self] in
-            guard active, fileHandle != nil else { return }
-            if lastWriteNS != 0, Double(nowNS - lastWriteNS) / 1e9 < minIntervalSec {
-                return
+        gate.withLock { state in
+            guard state.active else { return }
+            let nowNS = DispatchTime.now().uptimeNanoseconds
+            if state.lastWriteNS != 0, Double(nowNS - state.lastWriteNS) / 1e9 < minIntervalSec { return }
+            state.lastWriteNS = nowNS
+            queue.async { [self] in
+                guard fileHandle != nil else { return }
+                let elapsed = sessionStartNS > 0 ? Double(nowNS - sessionStartNS) / 1e9 : 0
+                let backendName: String
+                switch snapshot.flowBackend {
+                case .aneHybrid: backendName = "ANE+Metal"
+                case .metal4ML: backendName = "metal4ML/GPU"
+                case .coreMLANE(let u): backendName = "coreMLANE/\(u.rawValue)"
+                case .identitySynthetic: backendName = "identitySynthetic"
+                case .passthrough: backendName = "passthrough"
+                }
+                let record = SampleRecord(
+                    type: "sample",
+                    ts: ISO8601DateFormatter.string(from: Date(), timeZone: .current, formatOptions: [.withInternetDateTime, .withFractionalSeconds]),
+                    elapsedSec: (elapsed * 1000).rounded() / 1000,
+                    captureFPS: round2(snapshot.captureFPS),
+                    sourceContentFPS: round2(snapshot.sourceContentFPS),
+                    interpolatedFPS: round2(snapshot.interpolatedFPS),
+                    presentationFPS: round2(snapshot.presentationFPS),
+                    targetFPS: snapshot.targetFPS,
+                    cadence: snapshot.detectedCadence.rawValue,
+                    flowMs: round2(snapshot.timings.flowMs),
+                    warpMs: round2(snapshot.timings.warpMs),
+                    metalFXMs: round2(snapshot.timings.metalFXMs),
+                    displayGpuMs: displayGpuMs.map(round2),
+                    queueAgeMs: queueAgeMs.map(round2),
+                    captureToPresentedMs: captureToPresentedMs.map(round2),
+                    computeMs: round2(snapshot.timings.computeMs),
+                    totalMs: round2(snapshot.timings.totalMs),
+                    budgetMs: round2(snapshot.budgetMs),
+                    budgetLoadPct: round2(snapshot.budgetLoad * 100),
+                    droppedFrames: snapshot.droppedFrames,
+                    captureDrops: upstream.captureDrops,
+                    admissionDrops: upstream.admissionDrops,
+                    lumaDiff: upstream.lumaDiff,
+                    pacingCounters: PacingRecord(pendingDiscarded: pacingCounters.pendingDiscarded,
+                                                notPresented: pacingCounters.notPresented,
+                                                deferredSubmissions: pacingCounters.deferredSubmissions,
+                                                expiredFrames: pacingCounters.expiredFrames),
+                    queueDepth: snapshot.queueDepth,
+                    inputWidth: snapshot.width,
+                    inputHeight: snapshot.height,
+                    drawableWidth: snapshot.drawableWidth,
+                    drawableHeight: snapshot.drawableHeight,
+                    sourceFourCC: sourceFourCC,
+                    pixelFormat: snapshot.pixelFormat.rawValue,
+                    colorRange: snapshot.colorRange.rawValue,
+                    backend: backendName,
+                    modelVersion: snapshot.modelVersion,
+                    flowScale: snapshot.flowScale.rawValue,
+                    scalerPath: snapshot.scalerPath,
+                    edrEnabled: edrEnabled,
+                    splitEnabled: splitEnabled,
+                    audioDelayMs: audioDelayMs.map(round2),
+                    audioCallbackFrames: audioCallbackFrames,
+                    windowUnoccluded: windowUnoccluded
+                )
+                writeJSONLineLocked(record)
             }
-            lastWriteNS = nowNS
-            let elapsed = sessionStartNS > 0 ? Double(nowNS - sessionStartNS) / 1e9 : 0
-            let backendName: String
-            switch snapshot.flowBackend {
-            case .aneHybrid: backendName = "ANE+Metal"
-            case .metal4ML: backendName = "metal4ML/GPU"
-            case .coreMLANE(let u): backendName = "coreMLANE/\(u.rawValue)"
-            case .identitySynthetic: backendName = "identitySynthetic"
-            case .passthrough: backendName = "passthrough"
-            }
-            let record = SampleRecord(
-                type: "sample",
-                ts: ISO8601DateFormatter.string(from: Date(), timeZone: .current, formatOptions: [.withInternetDateTime, .withFractionalSeconds]),
-                elapsedSec: (elapsed * 1000).rounded() / 1000,
-                captureFPS: round2(snapshot.captureFPS),
-                sourceContentFPS: round2(snapshot.sourceContentFPS),
-                interpolatedFPS: round2(snapshot.interpolatedFPS),
-                presentationFPS: round2(snapshot.presentationFPS),
-                targetFPS: snapshot.targetFPS,
-                cadence: snapshot.detectedCadence.rawValue,
-                flowMs: round2(snapshot.timings.flowMs),
-                warpMs: round2(snapshot.timings.warpMs),
-                metalFXMs: round2(snapshot.timings.metalFXMs),
-                displayGpuMs: displayGpuMs.map(round2),
-                computeMs: round2(snapshot.timings.computeMs),
-                totalMs: round2(snapshot.timings.totalMs),
-                budgetMs: round2(snapshot.budgetMs),
-                budgetLoadPct: round2(snapshot.budgetLoad * 100),
-                droppedFrames: snapshot.droppedFrames,
-                captureDrops: upstream.captureDrops,
-                admissionDrops: upstream.admissionDrops,
-                lumaDiff: upstream.lumaDiff,
-                pacingCounters: PacingRecord(pendingDiscarded: pacingCounters.pendingDiscarded,
-                                            notPresented: pacingCounters.notPresented,
-                                            deferredSubmissions: pacingCounters.deferredSubmissions),
-                queueDepth: snapshot.queueDepth,
-                inputWidth: snapshot.width,
-                inputHeight: snapshot.height,
-                drawableWidth: snapshot.drawableWidth,
-                drawableHeight: snapshot.drawableHeight,
-                pixelFormat: snapshot.pixelFormat.rawValue,
-                colorRange: snapshot.colorRange.rawValue,
-                backend: backendName,
-                modelVersion: snapshot.modelVersion,
-                flowScale: snapshot.flowScale.rawValue,
-                scalerPath: snapshot.scalerPath,
-                edrEnabled: edrEnabled,
-                splitEnabled: splitEnabled,
-                audioDelayMs: audioDelayMs.map(round2),
-                audioCallbackFrames: audioCallbackFrames,
-                windowUnoccluded: windowUnoccluded
-            )
-            writeJSONLineLocked(record)
         }
     }
 
     func stop() {
-        queue.sync { [self] in
-            closeLocked()
+        gate.withLock { state in
+            state.active = false
+            queue.async { [self] in closeLocked() }
+        }
+        // Drain outside the mutex: a pending writer may need to report failure.
+        queue.sync {}
+    }
+
+    private func disableFailedSessionLocked() {
+        gate.withLock { state in
+            if state.generation == writerGeneration { state.active = false }
         }
     }
 
@@ -239,13 +277,13 @@ final class TelemetryRecorder: @unchecked Sendable {
             data.append(0x0A)
             try fileHandle.write(contentsOf: data)
         } catch {
-            // Stop silently on write error to avoid spamming stderr at 2 Hz.
+            FileHandle.standardError.write(Data("Vaelis: telemetry log write failed: \(error)\n".utf8))
+            disableFailedSessionLocked()
             closeLocked()
         }
     }
 
     private func closeLocked() {
-        active = false
         if let handle = fileHandle {
             try? handle.synchronize()
             try? handle.close()

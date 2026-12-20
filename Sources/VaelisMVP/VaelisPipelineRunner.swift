@@ -158,15 +158,15 @@ actor VaelisPipelineRunner {
             if decision.mode == .fps40In120 && (1...2).contains(consecutiveDuplicates) { continue }
             // At 120 Hz, duplicate pairs signify 60 Hz content; unique input
             // slots already fill a 120 Hz display without generated frames.
-            let fastTransport = options.mode == "uvc" && options.fps >= 119
-            let interpolate = !fastTransport || decision.mode == .fps30In60 || decision.mode == .fps40In120
             let cadence: CadenceMode
             if decision.mode == .fps40In120 { cadence = .fps40In120 }
-            else if fastTransport { cadence = interpolate ? .fps60Native : .unknown }
+            else if options.fastTransport { cadence = decision.mode == .fps30In60 ? .fps60Native : .unknown }
             else if options.mode == "uvc", options.fps <= 30.1, decision.mode == .fps60Native { cadence = .fps30In60 }
             else { cadence = decision.mode }
             let activeMultiplier = options.multiplier(for: cadence)
-            let first = !decision.isSceneCut && interpolate && decision.shouldInterpolate ? distinct : nil
+            let nativeHighRate = options.fastTransport && cadence == .unknown
+            let targetLimited = pairLimit == nil && options.suppressesLiveInterpolation(for: cadence)
+            let first = !nativeHighRate && !targetLimited && !decision.isSceneCut && decision.shouldInterpolate ? distinct : nil
             distinct = current
             if pairLimit != nil && (first == nil || decision.mode != options.cadence) { continue }
             let count = first == nil ? 1 : activeMultiplier.rawValue

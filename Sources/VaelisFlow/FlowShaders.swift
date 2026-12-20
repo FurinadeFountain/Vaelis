@@ -42,8 +42,20 @@ enum FlowShaders {
 
     half3 preprocessPixel(Image t, Image uv, constant Grid& g, uint2 p) {
         if (any(p >= g.content)) return half3(0);
-        float2 src = (float2(p)+0.5f) * float2(g.native) / float2(g.content);
-        return half3(saturate(color(t,uv,src,g.kind0,g.full0,g.native)));
+        float2 ratio = float2(g.native) / float2(g.content);
+        float2 center = (float2(p) + 0.5f) * ratio;
+        if (all(ratio <= 2.01f))
+            return half3(saturate(color(t,uv,center,g.kind0,g.full0,g.native)));
+
+        // Quarter-cell taps give separable [3/8,1/4,3/8] at 3:1 and an
+        // exact 4x4 box at 4:1. Accumulate in float before model quantization.
+        float2 d = 0.25f * ratio, limit = float2(g.native) - 0.5f;
+        float2 lo = clamp(center - d, 0.5f, limit), hi = clamp(center + d, 0.5f, limit);
+        float3 rgb = color(t,uv,lo,g.kind0,g.full0,g.native)
+                   + color(t,uv,float2(hi.x,lo.y),g.kind0,g.full0,g.native)
+                   + color(t,uv,float2(lo.x,hi.y),g.kind0,g.full0,g.native)
+                   + color(t,uv,hi,g.kind0,g.full0,g.native);
+        return half3(saturate(0.25f * rgb));
     }
     kernel void prepTensor(Image t [[texture(0)]], Image uv [[texture(1)]],
                            constant Grid& g [[buffer(0)]], device half* dst [[buffer(1)]],
@@ -159,6 +171,35 @@ enum FlowShaders {
         return strongest;
     }
 
+    // A 32px translation sweeps up to 8px from the midpoint at 4x. The
+    // one-cell bound can miss the outer part of that band. Dilate it only
+    // for non-midpoint occlusions; the shared mask and 2x path stay unchanged.
+    constant float transportReach = 8.0f;
+    constant int2 axes[4] = {int2(-1,0), int2(1,0), int2(0,-1), int2(0,1)};
+
+    // Background with zero flow is itself a fixed point, even when another
+    // layer moves over it. Probe for a second root along the incoming motion;
+    // use a crisp cell at the projected midpoint so a mixed edge cannot invent
+    // a velocity. The caller checks both reprojection and endpoint agreement.
+    float4 incomingLayer(Image flow, float2 p, float phase, float2 ratio, constant Grid& g,
+                         thread float2& m, thread float2& qM) {
+        float2 shift = 0;
+        float best = 0;
+        int2 limit = int2(g.content) - 1;
+        for (uint i = 0; i < 4; ++i) {
+            float2 axis = float2(axes[i]);
+            int2 tap = clamp(int2((p + axis * transportReach) / ratio), int2(0), limit);
+            float4 f = flow.read(uint2(tap));
+            float2 delta = -phase * (f.zw - f.xy) * ratio;
+            float score = dot(delta, axis);
+            if (score > best) { best = score; shift = delta; }
+        }
+        m = clamp(p + shift, 0.5f, float2(g.native) - 0.5f);
+        uint2 cell = min(uint2(m / ratio), g.content - 1);
+        qM = float2(cell) + 0.5f;
+        return flow.read(cell) * ratio.xyxy;
+    }
+
     // Specialize common homogeneous inputs so texture reads do not carry
     // every packed-422 decoder through the protected warp.
     constant uint warpKind [[function_constant(0)]];
@@ -183,6 +224,10 @@ enum FlowShaders {
         float3 older = color(a,auv,p+off0,kind0,g.full0,g.native);
         float3 newer = color(b,buv,p+off1,kind1,g.full1,g.native);
         float2 maskAndBound = mask.sample(pixels,q).rg;
+        // Screen-space HUD samples do not depend on the flow lookup.
+        float3 raw1 = 0, raw0 = 0;
+        if (hud.count || hud.guardEnabled) raw1 = color(b,buv,p,kind1,g.full1,g.native);
+        if (hud.guardEnabled) raw0 = color(a,auv,p,kind0,g.full0,g.native);
         float olderWeight = maskAndBound.r;
         if (maskAndBound.g >= 2.0f) {
             uint2 low = uint2(floor(q - 0.5f)), high = min(low + 1, g.content - 1);
@@ -228,6 +273,48 @@ enum FlowShaders {
                 newer = color(b,buv,p+off1,kind1,g.full1,g.native);
             }
         }
+        if (t != 0.5f) {
+            float baseline = channelMax(abs(older - newer));
+            // Probe beyond the cell only when the mask favors one endpoint
+            // by more than 3:1 and the two source samples actually disagree.
+            if (maskAndBound.g < 2.0f && abs(olderWeight - 0.5f) > 0.25f && baseline > 0.12f) {
+                for (uint i = 0; i < 4; ++i) {
+                    float2 tap = q + float2(axes[i]) * transportReach / ratio;
+                    maskAndBound.g = max(maskAndBound.g, mask.sample(pixels,tap).g);
+                }
+            }
+            if (maskAndBound.g >= 2.0f && baseline > 0) {
+                // Invert the midpoint-to-target map. Keep the snapped warp as
+                // the reference in folds, where a root need not exist or be unique.
+                float phase = t - 0.5f;
+                float2 m = p, qM = q;
+                float4 fM = offsets;
+                for (uint i = 0; i < 2; ++i) {
+                    m = clamp(p - phase * (fM.zw - fM.xy), 0.5f, float2(g.native) - 0.5f);
+                    qM = clamp(m / ratio, 0.5f, float2(g.content) - 0.5f);
+                    fM = flow.sample(pixels,qM) * ratio.xyxy;
+                }
+                float err = length(m + phase * (fM.zw - fM.xy) - p);
+                if (baseline > 0.12f && (err > 1.5f || length(m - p) < 0.5f)) {
+                    fM = incomingLayer(flow,p,phase,ratio,g,m,qM);
+                    err = length(m + phase * (fM.zw - fM.xy) - p);
+                }
+                if (err <= 1.5f) {
+                    float3 c0 = color(a,auv,m + fM.xy,kind0,g.full0,g.native);
+                    float3 c1 = color(b,buv,m + fM.zw,kind1,g.full1,g.native);
+                    // Repeated textures can tie across layers. Keep the
+                    // original mask and taps unless the match improves.
+                    if (channelMax(abs(c0 - c1)) < baseline) {
+                        offsets = fM;
+                        off0 = (m - p) + fM.xy;
+                        off1 = (m - p) + fM.zw;
+                        older = c0;
+                        newer = c1;
+                        olderWeight = mask.sample(pixels,qM).r;
+                    }
+                }
+            }
+        }
         float w0 = olderWeight * (1.0f - t);
         float w1 = (1.0f - olderWeight) * t;
         float temporalWeight = t == 0.5f ? olderWeight : w0 / max(w0 + w1, 1e-6f);
@@ -253,11 +340,8 @@ enum FlowShaders {
         }
         float3 blended = mix(newer, older, olderMix);
         if (hud.count || hud.guardEnabled) {
-
-            float3 raw1 = color(b,buv,p,kind1,g.full1,g.native);
             if (hud.guardEnabled) {
                 float rectangle = protect;
-                float3 raw0 = color(a,auv,p,kind0,g.full0,g.native);
                 float diff = channelMax(abs(raw0 - raw1));
                 float motion = max(dot(off0,off0), dot(off1,off1));
                 // Isolated pixel matches require tighter agreement than

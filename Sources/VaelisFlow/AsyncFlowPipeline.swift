@@ -28,45 +28,39 @@ public actor AsyncFlowPipeline {
 
     public func midpoint(previous: CapturedFrame, current: CapturedFrame) async throws
         -> (frame: CapturedFrame, timings: FrameTimings) {
-        guard inFlight < slotCount else { throw FlowCapacityError.busy }
-        inFlight += 1
-        defer { inFlight -= 1 }
-        let start = DispatchTime.now().uptimeNanoseconds
-        if let fused = estimator as? any WarpEncodingEstimator, let warp = warper as? Metal4FrameWarper {
-            let result = try await fused.execute(previous: previous, current: current, warper: warp)
-            guard case let .midpoint(frame, flowMs, warpMs, health) = result else { throw VaelisError.gpuExecutionFailed("Missing fused midpoint") }
-            return (frame, FrameTimings(flowMs: flowMs, warpMs: warpMs, metalFXMs: 0, totalMs: Self.elapsed(start), flowHealth: health))
-        }
-        let (estimate, flowMs) = try await estimatePair(previous, current)
-        let warpStart = DispatchTime.now().uptimeNanoseconds
-        let frame: CapturedFrame, warpMs: Double
-        var health: FlowHealthMetrics?
-        if let timed = warper as? Metal4FrameWarper {
-            (frame, warpMs, health) = try await timed.measuredFrame(previous: previous, current: current, estimate: estimate, timestep: 0.5)
-        } else {
-            frame = try await warper.midpoint(previous: previous, current: current, estimate: estimate)
-            await waitForReadiness(frame.readyPoint)
-            warpMs = Self.elapsed(warpStart)
-        }
-        return (frame, FrameTimings(flowMs: flowMs, warpMs: warpMs, metalFXMs: 0, totalMs: Self.elapsed(start), flowHealth: health))
+        let result = try await frames(previous: previous, current: current, multiplier: .x2)
+        return (result.frames[0], result.timings)
     }
 
     public func frames(previous: CapturedFrame, current: CapturedFrame, multiplier: InterpolationMultiplier) async throws
         -> (frames: [CapturedFrame], timings: FrameTimings) {
-        if multiplier == .x2 {
-            let (frame, timings) = try await midpoint(previous: previous, current: current)
-            return ([frame], timings)
-        }
-        guard let metal = warper as? Metal4FrameWarper else {
-            throw VaelisError.invalidFrame("Multi-phase interpolation requires Metal4FrameWarper")
-        }
         guard inFlight < slotCount else { throw FlowCapacityError.busy }
         inFlight += 1
         defer { inFlight -= 1 }
         let start = DispatchTime.now().uptimeNanoseconds
-        let (estimate, flowMs) = try await estimatePair(previous, current)
-        let (frames, warpMs, health) = try await metal.measuredFrames(previous: previous, current: current, estimate: estimate,
-                                                           timesteps: multiplier.timesteps)
+        let frames: [CapturedFrame], flowMs: Double, warpMs: Double, health: FlowHealthMetrics?
+        if let metal = warper as? Metal4FrameWarper {
+            if let fused = estimator as? any WarpEncodingEstimator {
+                let result = try await fused.execute(previous: previous, current: current, warper: metal, timesteps: multiplier.timesteps)
+                guard case let .frames(batch, ms, warp, metrics) = result else {
+                    throw VaelisError.gpuExecutionFailed("Missing fused frames")
+                }
+                (frames, flowMs, warpMs, health) = (batch, ms, warp, metrics)
+            } else {
+                let estimate: FlowEstimate
+                (estimate, flowMs) = try await estimatePair(previous, current)
+                (frames, warpMs, health) = try await metal.measuredFrames(previous: previous, current: current,
+                                                                         estimate: estimate, timesteps: multiplier.timesteps)
+            }
+        } else {
+            guard multiplier == .x2 else { throw VaelisError.invalidFrame("Multi-phase interpolation requires Metal4FrameWarper") }
+            let estimate: FlowEstimate
+            (estimate, flowMs) = try await estimatePair(previous, current)
+            let warpStart = DispatchTime.now().uptimeNanoseconds
+            let frame = try await warper.midpoint(previous: previous, current: current, estimate: estimate)
+            await waitForReadiness(frame.readyPoint)
+            (frames, warpMs, health) = ([frame], Self.elapsed(warpStart), nil)
+        }
         return (frames, FrameTimings(flowMs: flowMs, warpMs: warpMs, metalFXMs: 0, totalMs: Self.elapsed(start), flowHealth: health))
     }
 

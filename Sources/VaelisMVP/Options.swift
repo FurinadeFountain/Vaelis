@@ -108,7 +108,8 @@ struct Options: Sendable {
       --preset proMaxUltra4K|highFPS1440p|lightweight1080p|zeroLatencyPassthrough
       --audio on|off --audio-input NAME-OR-UID --audio-output NAME-OR-UID
       --downmix ch12|ch34|4to2|mono --audio-trim-ms MS --hud-protect [--hud-mask none|actionRPG|openWorld|shooter]
-      --multiplier 2|3|4      --scale 0.25|0.33|0.375|0.5        --model PATH    --target-rate 60|120
+      --multiplier 2|3|4      --scale 0.25|0.33|0.375|0.5        --model PATH
+      --target-rate 60|120    (alias: --target)
       --hud on|off            --log-telemetry
       --frames N              --output-width W --output-height H
       --report-json PATH      --report-md PATH
@@ -167,8 +168,18 @@ struct Options: Sendable {
         }
     }
 
+    var fastTransport: Bool { mode == "uvc" && fps >= 119 }
+
     func displayHz(for cadence: CadenceMode) -> Int {
-        target ?? (multiplier != .x2 || cadence == .fps60Native || cadence == .fps40In120 ? 120 : 60)
+        if let target { return target }
+        // Unique 120 Hz input has no lower cadence to lock onto (.unknown).
+        if fastTransport { return 120 }
+        if backend == .passthrough { return 60 }
+        return multiplier != .x2 || cadence == .fps60Native || cadence == .fps40In120 ? 120 : 60
+    }
+
+    func suppressesLiveInterpolation(for cadence: CadenceMode) -> Bool {
+        target == 60 && (cadence == .fps60Native || fastTransport)
     }
     var hz: Int { displayHz(for: cadence) }
 
@@ -216,7 +227,8 @@ struct Options: Sendable {
            let requested = HardwareTierPreset(rawValue: args[index + 1]) { selectPreset(requested) }
         var input = args.makeIterator()
         var seen = Set<String>()
-        while let key = input.next() {
+        while let argument = input.next() {
+            let key = argument == "--target" ? "--target-rate" : argument
             guard seen.insert(key).inserted else { throw UsageError("Duplicate option: \(key)") }
             switch key {
             case "--hud-protect": protectionEnabled = true; continue

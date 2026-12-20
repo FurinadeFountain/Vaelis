@@ -66,14 +66,14 @@ struct Kernels: Sendable {
         library = try context.makeLibrary(source: source, name: name)
     }
 
-    func pipeline(_ name: String, warpKind: UInt32? = nil) throws -> any MTLComputePipelineState {
+    func pipeline(_ name: String, constant: UInt32? = nil) throws -> any MTLComputePipelineState {
         let fn = MTL4LibraryFunctionDescriptor()
         fn.library = library
         fn.name = name
         let desc = MTL4ComputePipelineDescriptor()
-        if var kind = warpKind {
+        if var constant {
             let constants = MTLFunctionConstantValues()
-            constants.setConstantValue(&kind, type: .uint, index: 0)
+            constants.setConstantValue(&constant, type: .uint, index: 0)
             let specialized = MTL4SpecializedFunctionDescriptor()
             specialized.functionDescriptor = fn
             specialized.constantValues = constants
@@ -97,6 +97,7 @@ final class FlowSlot {
     let allocator: any MTL4CommandAllocator
     let commands: any MTL4CommandBuffer
     let resources: any MTLResidencySet
+    private var staticResources: (any MTLResidencySet)?
     let event: any MTLSharedEvent
     let tables: [any MTL4ArgumentTable]
     private var packedBoundaryMask: (any MTLTexture)?
@@ -141,7 +142,10 @@ final class FlowSlot {
         return texture
     }
 
+    private(set) var boundaryMaskPasses = 0
+
     func beginFlowHealth(table: Int) {
+        boundaryMaskPasses += 1
         healthCounts.contents().storeBytes(of: SIMD4<UInt32>.zero, as: SIMD4<UInt32>.self)
         bind(healthCounts, table: table, index: 2)
     }
@@ -156,12 +160,30 @@ final class FlowSlot {
 
     var nextPoint: GPUReadyPoint { GPUReadyPoint(event: event, value: sequence + 1) }
 
+    // Install once, before the first submission. Never add capture or output leases here.
+    func installStaticResources(_ allocations: [any MTLAllocation]) throws {
+        let set = try device.makeResidencySet(descriptor: MTLResidencySetDescriptor())
+        set.addAllocation(constants)
+        set.addAllocation(healthCounts)
+        for allocation in allocations { set.addAllocation(allocation) }
+        set.commit()
+        staticResources = set
+    }
+
     func begin() {
         allocator.reset()
-        resources.removeAllAllocations()
-        resources.addAllocation(constants)
+        if resources.allocationCount > 0 { resources.removeAllAllocations() }
         commands.beginCommandBuffer(allocator: allocator)
-        commands.useResidencySet(resources)
+        if let staticResources {
+            commands.useResidencySet(staticResources)
+        } else {
+            resources.addAllocation(constants)
+        }
+    }
+
+    func releaseDynamicResources() {
+        resources.removeAllAllocations()
+        resources.commit()
     }
 
     func constant<T: BitwiseCopyable>(_ value: T, table: Int, index: Int) throws {
@@ -174,12 +196,12 @@ final class FlowSlot {
     }
 
     func bind(_ texture: any MTLTexture, table: Int, index: Int) {
-        resources.addAllocation(texture)
+        if staticResources?.containsAllocation(texture) != true { resources.addAllocation(texture) }
         tables[table].setTexture(texture.gpuResourceID, index: index)
     }
 
     func bind(_ buffer: any MTLBuffer, table: Int, index: Int) {
-        resources.addAllocation(buffer)
+        if staticResources?.containsAllocation(buffer) != true { resources.addAllocation(buffer) }
         tables[table].setAddress(buffer.gpuAddress, index: index)
     }
 
@@ -195,24 +217,47 @@ final class FlowSlot {
     func dispatch(_ pipeline: any MTLComputePipelineState, table: Int, width: Int, height: Int,
                   after stages: MTLStages = [],
                   group: MTLSize = MTLSize(width: 32, height: 8, depth: 1)) throws {
+        let encoder = try computeEncoder(after: stages)
+        dispatch(pipeline, table: table, width: width, height: height, encoder: encoder, group: group)
+        encoder.endEncoding()
+    }
+
+    func computeEncoder(after stages: MTLStages) throws -> any MTL4ComputeCommandEncoder {
         guard let encoder = commands.makeComputeCommandEncoder() else {
             throw VaelisError.metal4SetupFailed("Cannot create compute encoder")
         }
         if !stages.isEmpty {
             encoder.barrier(afterQueueStages: stages, beforeStages: .dispatch, visibilityOptions: [.device, .resourceAlias])
         }
+        return encoder
+    }
+
+    func dispatch(_ pipeline: any MTLComputePipelineState, table: Int, width: Int, height: Int,
+                  encoder: any MTL4ComputeCommandEncoder,
+                  group: MTLSize = MTLSize(width: 32, height: 8, depth: 1)) {
         encoder.setComputePipelineState(pipeline)
         encoder.setArgumentTable(tables[table])
         encoder.dispatchThreads(threadsPerGrid: MTLSize(width: width, height: height, depth: 1),
                                 threadsPerThreadgroup: group)
-        encoder.endEncoding()
     }
 
+    // The ordinary publishing overload retains a nonoptional point for callers.
     func finish(waits: [GPUReadyPoint?], isolation: isolated (any Actor)? = #isolation) async throws -> (GPUReadyPoint, Double) {
-        resources.commit()
+        let (point, ms) = try await finish(waits: waits, publishReadyPoint: true, isolation: isolation)
+        guard let point else { throw VaelisError.gpuExecutionFailed("Missing flow ready point") }
+        return (point, ms)
+    }
+
+    func finish(waits: [GPUReadyPoint?], publishReadyPoint: Bool = true,
+                isolation: isolated (any Actor)? = #isolation) async throws -> (GPUReadyPoint?, Double) {
+        // Purely static hybrid stages need no dynamic residency set.
+        if resources.allocationCount > 0 {
+            resources.commit()
+            commands.useResidencySet(resources)
+        }
         commands.endCommandBuffer()
-        sequence += 1
-        let point = GPUReadyPoint(event: event, value: sequence)
+        let point = publishReadyPoint ? nextPoint : nil
+        if let point { sequence = point.value }
         let duration: Double = try await withCheckedThrowingContinuation { continuation in
             let options = MTL4CommitOptions()
             let index = FlowTrace.enabled ? FlowTrace.index : 0
@@ -235,7 +280,7 @@ final class FlowSlot {
             } else {
                 queue.commit(submission, options: options)
             }
-            queue.signalEvent(event, value: point.value)
+            if let point { queue.signalEvent(event, value: point.value) }
         }
         if FlowTrace.enabled { FlowTrace.mark("resume") }
         return (point, duration)

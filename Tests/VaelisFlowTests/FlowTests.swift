@@ -46,6 +46,51 @@ struct FlowTests {
         }
     }
 
+    @Test func thirdScale4KStripesAndConstantTensor() async throws {
+        let f = try FlowFixture()
+        let spec = try FlowModelSpec(width: 3840, height: 2160, scale: .third)
+        let shape = spec.shape, device = f.context.device
+        #expect(shape.contentWidth == 1280 && shape.contentHeight == 720)
+        let seed = try Kernels(f.context, source: """
+        #include <metal_stdlib>
+        using namespace metal;
+        kernel void stripes(texture2d<half,access::write> dst [[texture(0)]], uint2 p [[thread_position_in_grid]]) {
+            dst.write(half4(half(p.x % 3 == 0), half(p.y % 3 == 0), 0.625h, 1), p);
+        }
+        """, name: "StripeFixture").pipeline("stripes")
+        let image = try makeTexture(device, .rgba16Float, spec.width, spec.height)
+        f.slot.begin()
+        f.slot.bind(image, table: 0, index: 0)
+        try f.slot.dispatch(seed, table: 0, width: spec.width, height: spec.height)
+        let (point, _) = try await f.slot.finish(waits: [])
+        let frame = try CapturedFrame(texture: image, presentationTimeNs: 1, captureHostTimeNs: 1,
+                                      frameIndex: 1, readyPoint: point)
+        let prep = try FlowPreprocessor(Kernels(f.context))
+        let plane = try TensorPlane(device: device, shape: shape, channels: 3)
+        f.slot.begin()
+        try prep.encode(frame, spec: spec, into: .tensor(plane), slot: f.slot, table: 0)
+        let (ready, _) = try await f.slot.finish(waits: [frame.readyPoint])
+
+        // Read back only in this test. At 0.75 and 2.25 the outer texels each
+        // contribute 0.75 / 2, versus zero for the old single center tap.
+        let bytes = plane.buffer.length
+        let copy = try #require(device.makeBuffer(length: bytes, options: .storageModeShared))
+        f.slot.begin()
+        f.slot.resources.addAllocation(plane.buffer)
+        f.slot.resources.addAllocation(copy)
+        let encoder = try #require(f.slot.commands.makeComputeCommandEncoder())
+        encoder.copy(sourceBuffer: plane.buffer, sourceOffset: 0, destinationBuffer: copy, destinationOffset: 0, size: bytes)
+        encoder.endEncoding()
+        _ = try await f.slot.finish(waits: [ready])
+        let values = copy.contents().bindMemory(to: Float16.self, capacity: bytes / 2)
+        let stride = shape.paddedWidth * shape.paddedHeight
+        for (channel, expected) in [Float16(0.375), 0.375, 0.625].enumerated() {
+            let start = values + channel * stride
+            let content = UnsafeBufferPointer(start: start, count: shape.contentWidth * shape.contentHeight)
+            #expect(content.allSatisfy { $0.bitPattern == expected.bitPattern }, "channel \(channel), first \(start.pointee)")
+        }
+    }
+
     @Test(arguments: [PixelFormatKind.bgra8Unorm, .rgba16Float, .nv12VideoRange420v])
     func paddedPreprocessAnd4KWarpBenchmark(format: PixelFormatKind) async throws {
         let f = try FlowFixture()
@@ -78,12 +123,11 @@ struct FlowTests {
             let padding = try await f.pixel(first.texture, x: 950, y: 540+UInt32(c)*h)
             #expect(padding.x == 0)
         }
-        // The quarter-scale destination center maps to the bilinear mean of
-        // source pixels (1,1), (2,1), (1,2), (2,2), not the padded dimensions.
+        // Four bilinear taps tile the entire 4x4 cell, independent of padding.
         if format != .nv12VideoRange420v {
             var expected = SIMD4<Float>.zero
-            for y: UInt32 in [1,2] {
-                for x: UInt32 in [1,2] { expected += try await f.pixel(a.textures[0], x: x, y: y) / 4 }
+            for y: UInt32 in 0..<4 {
+                for x: UInt32 in 0..<4 { expected += try await f.pixel(a.textures[0], x: x, y: y) / 16 }
             }
             for c in 0..<3 {
                 let actual = try await f.pixel(first.texture, x: 0, y: UInt32(c)*h)

@@ -33,7 +33,7 @@ public final class Metal4DisplayPresenter: NSObject, DisplayPresenter, NSWindowD
     public let window: NSWindow
     private let viewport: MetalViewport
     private let context: Metal4Context
-    private let pacer: DisplayLinkPacer
+    let pacer: DisplayLinkPacer
     private let logger = Logger(subsystem: "Vaelis", category: "Display")
     private let framePersistenceKey: String?
     private var enteringFullscreen = false
@@ -112,6 +112,14 @@ public final class Metal4DisplayPresenter: NSObject, DisplayPresenter, NSWindowD
     public var onError: ((any Error) -> Void)?
     /// Same completed submission as the snapshot delivered to onTelemetry.
     public var latestDisplayMeasurement: DisplayMeasurement? { pacer.latestMeasurement }
+    /// Capture to WindowServer presentation, for confirmed originals with a valid host timestamp.
+    public var latestConfirmedPresentationLatencyMs: Double? { pacer.latestConfirmedPresentationLatencyMs }
+    /// Time spent waiting for submission, excluding GPU execution.
+    public var latestQueueAgeMs: Double { pacer.latestQueueAgeMs }
+    public var onConfirmedPresentationLatency: ((Double) -> Void)? {
+        get { pacer.onConfirmedPresentationLatency }
+        set { pacer.onConfirmedPresentationLatency = newValue }
+    }
     public var pacingCounters: DisplayPacingCounters { pacer.counters }
     public var droppedFrames: UInt64 { pacer.droppedFrames }
     public var showsHUD: Bool {
@@ -191,6 +199,8 @@ public final class Metal4DisplayPresenter: NSObject, DisplayPresenter, NSWindowD
         if showsWindow {
             window.makeKeyAndOrderFront(nil)
             viewport.touchControls()
+        } else {
+            pacer.setVisible(false)
         }
     }
 
@@ -269,12 +279,9 @@ public final class Metal4DisplayPresenter: NSObject, DisplayPresenter, NSWindowD
     }
 
     public func captureSnapshot(to url: URL, sdrNits: Float = 400) async throws -> DisplaySnapshotResult {
-        guard let frames = pacer.snapshotFrames else { throw VaelisError.invalidFrame("No display frame for snapshot") }
         window.contentView?.layoutSubtreeIfNeeded()
-        let size = viewport.metal.drawableSize
-        return try await DisplaySnapshot.write(frames.frame, reference: frames.reference, context: context,
-                                               width: Int(size.width), height: Int(size.height),
-                                               options: pacer.compositeOptions(), to: url, sdrNits: sdrNits)
+        guard let state = pacer.snapshotState else { throw VaelisError.invalidFrame("No display frame for snapshot") }
+        return try await DisplaySnapshot.write(state, context: context, to: url, sdrNits: sdrNits)
     }
 
     public func presentPair(midpoint: CapturedFrame, original: CapturedFrame, telemetry: PipelineTelemetrySnapshot) throws {

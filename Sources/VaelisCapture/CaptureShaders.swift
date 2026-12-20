@@ -156,20 +156,21 @@ inline float ign(float2 p) {
 }
 
 inline float3 deband420Fast(input_texture src, input_texture chroma, int2 p, int2 limit,
-                            bool full, float3 restored) {
+                            bool full, float3 restored, float2 seam, bool hasBayer) {
     float3 center = codesAt(src, chroma, p, limit);
     constexpr sampler nearest(coord::pixel, address::clamp_to_edge, filter::nearest);
     float2 yp = float2(p) + 0.5f;
     float2 cp = float2(p / 2) + 0.5f;
     constexpr int2 directions[] = {int2(1,0), int2(-1,0), int2(0,1), int2(0,-1)};
-    float3 localDetail = 0;
+    float3 detailX = 0, detailY = 0;
     #pragma clang loop unroll(full)
     for (int i = 0; i < 4; ++i) {
         float2 offset = float2(directions[i]);
         float3 neighbor(src.sample(nearest, yp + offset).r, chroma.sample(nearest, cp + offset).rg);
-        localDetail = max(localDetail, abs(neighbor - center));
+        if (i < 2) detailX = max(detailX, abs(neighbor - center));
+        else detailY = max(detailY, abs(neighbor - center));
     }
-    if (any(localDetail >= 0.008f)) return restored;
+    if (any(max(detailX, detailY) >= 0.008f)) return restored;
 
     float2 pixel = float2(p);
     float angle = mix(M_PI_F/8, 3*M_PI_F/8, ign(pixel));
@@ -184,12 +185,30 @@ inline float3 deband420Fast(input_texture src, input_texture chroma, int2 p, int
     float3 midpointError = 0.5f * max(abs(a + b), abs(c + d));
     if (any(span >= 0.018f) || any(midpointError >= 0.008f) || all(span == 0)) return restored;
 
-    float3 codes = (center + 0.25f * (a+b+c+d)) * 255.0f;
+    // Decode only the residual: the range offsets cancel in neighbor - center.
     float3 scale = full ? float3(255) : float3(219,224,224);
-    float3 prediction = (codes - float3(full ? 0 : 16, 128, 128)) / scale;
-    // Keep constant channels (and their deblocking/guided upsampling) exact.
+    float3 delta = (0.25f * (a + b + c + d)) * (255.0f / scale);
+    float3 prediction = restored + delta;
+
+    // Count a shared step only once or its polarity reverses. The taps are
+    // a(+,+), b(-,-), c(-,+), d(+,-). Project their half-jumps toward the
+    // nearest seam on each axis so an orthogonal ramp retains its full delta.
+    float ab = a.x - b.x, cd = c.x - d.x;
+    float2 halfJump = float2(ab - cd, ab + cd) * (0.25f * 255.0f / scale.x);
+    float2 toward = select(-halfJump, halfJump, (p & 7) >= 4);
+    float2 sharedY = clamp(seam, min(toward, 0.0f), max(toward, 0.0f));
+    prediction.x -= sharedY.x + sharedY.y;
+
+    // Only merge chroma corrections on matching flat plateaus, not on detail.
+    bool2 acrossX = (a.yz == d.yz) & (b.yz == c.yz) & (detailX.yz > 0);
+    bool2 acrossY = (a.yz == c.yz) & (b.yz == d.yz) & (detailY.yz > 0);
+    float2 guided = restored.yz - normUVCode(center.yz, full);
+    float2 sharedUV = clamp(guided, min(delta.yz, 0.0f), max(delta.yz, 0.0f));
+    prediction.yz -= select(float2(0), sharedUV, (acrossX | acrossY) & (a.yz != b.yz));
     prediction = select(restored, prediction, span > 0);
-    prediction.x += 0.0004f * (ign(pixel + float2(19,71)) - ign(pixel.yx + float2(83,27)));
+    // Bayer already estimates the luma correction from the same raw center.
+    if (hasBayer) prediction.x = restored.x;
+    else prediction.x += 0.0004f * (ign(pixel + float2(19,71)) - ign(pixel.yx + float2(83,27)));
     return prediction;
 }
 
@@ -255,8 +274,9 @@ kernel void captureConvert(input_texture src [[texture(0)]], input_texture chrom
         int2 limit = int2(int(src.get_width()) - 1, int(src.get_height()) - 1);
         int2 cLimit = int2(int(chroma.get_width()) - 1, int(chroma.get_height()) - 1);
         int2 ip = int2(p);
-        float y = normYCode(src.read(p).r, full);
-        float rawY = y;
+        float rawY = normYCode(src.read(p).r, full);
+        float bayerDelta = deDither ? removeBayerDither(src, ip, limit + 1, 0, full, rawY) : 0;
+        float y = rawY;
         float2 uv;
         if (restore == 0) {
             uv = normUVCode(chroma.read(p / 2).rg, full);
@@ -279,13 +299,14 @@ kernel void captureConvert(input_texture src [[texture(0)]], input_texture chrom
                 seams[i] = lumaSeam(src, q, vertical ? int2(1,0) : int2(0,1), limit, full);
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
-            y += seamCorrection(seams, local.x, local.y) + seamCorrection(seams + 48, local.y, local.x);
+            float2 seam(seamCorrection(seams, local.x, local.y), seamCorrection(seams + 48, local.y, local.x));
+            y += seam.x + seam.y;
             uv = guidedTileChroma(tile, local, y);
-            float3 restored = deband420Fast(src, chroma, ip, limit, full, float3(y, uv));
+            float3 restored = deband420Fast(src, chroma, ip, limit, full, float3(y, uv), seam, bayerDelta != 0);
             y = restored.x;
             uv = restored.yz;
         }
-        if (deDither) y += removeBayerDither(src, ip, limit + 1, 0, full, rawY);
+        y += bayerDelta;
         float4 rgba(ycbcrToRGB709(y, uv), 1.0f);
         dst.write(fp16 ? float4(half4(rgba)) : rgba, p);
         return;
@@ -335,7 +356,10 @@ kernel void captureDifference(input_texture a [[texture(0)]], input_texture b [[
     float4 sum = 0;
     for (uint i = id; i < count; i += stride) {
         uint2 cell(i % columns, i / columns);
-        uint2 offset((cell.y * 3u + cell.x) % step, (cell.x * 5u + cell.y) % step);
+        // Walk the flattened offset tile, not two correlated residues. Both
+        // strides permute every offset for steps 2, 4, 5, 6, 8 and 10.
+        uint idx = (cell.x * 13u + cell.y * 43u) % (step * step);
+        uint2 offset(idx % step, idx / step);
         uint2 p = min(cell * step + offset, params.zw - 1u);
         float delta = normalizedLuma(a, p, params.x, params.y) - normalizedLuma(b, p, params.x, params.y);
         float magnitude = abs(delta);

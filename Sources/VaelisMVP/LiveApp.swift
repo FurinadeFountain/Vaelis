@@ -99,6 +99,8 @@ final class LiveApp: NSObject, NSApplicationDelegate, ObservableObject {
     private var noticeLabel: NSTextField?
     private var activity: NSObjectProtocol?
     private var measuredPipelineMs = 0.0
+    private var confirmedPresentationMs: Double?
+    private var cadenceStartCaptureNS: UInt64 = 0
     private var settingsCloseObserver: NSObjectProtocol?
     let finder: Bool
     var exitCode: Int32 = 0
@@ -118,6 +120,8 @@ final class LiveApp: NSObject, NSApplicationDelegate, ObservableObject {
     private var generation = 0
     private var rate = 60
     private var cadence = CadenceMode.unknown
+    private var lowRawFPSSinceNS: UInt64?
+    private var rawFPSWarning: Int?
     private var lastLog: UInt64 = 0
     private var audioDiagnostic: String?
 
@@ -406,6 +410,8 @@ final class LiveApp: NSObject, NSApplicationDelegate, ObservableObject {
         endActivity()
         isEditingMasks = false
         measuredPipelineMs = 0
+        confirmedPresentationMs = nil
+        cadenceStartCaptureNS = 0
         generation += 1
         let revision = generation, prior = runTask, old = runner
         prior?.cancel()
@@ -414,6 +420,10 @@ final class LiveApp: NSObject, NSApplicationDelegate, ObservableObject {
         audio.stop()
         audioDiagnostic = nil
         cadence = .unknown
+        // stop() releases the route but retains the timing filter across sessions.
+        syncTiming()
+        lowRawFPSSinceNS = nil
+        rawFPSWarning = nil
         latestUpstream = nil
         sourceConnected = false
         liveUVC = nil
@@ -430,7 +440,7 @@ final class LiveApp: NSObject, NSApplicationDelegate, ObservableObject {
                 let context = try Metal4Context()
                 let wasShowingSettings = settings?.isKeyWindow == true
                 let oldDisplay = display
-                rate = selected.target ?? (selected.backend == .passthrough ? (selected.fps >= 119 ? 120 : 60) : selected.hz)
+                rate = selected.hz
                 let view = try Metal4DisplayPresenter(context: context, rate: rate == 120 ? .hz120 : .hz60,
                     showsHUD: selected.hud, aspectRatio: CGSize(width: selected.width, height: selected.height),
                     persistsWindowFrame: true)
@@ -443,6 +453,16 @@ final class LiveApp: NSObject, NSApplicationDelegate, ObservableObject {
                 syncTelemetryRecorder(for: selected, forceNewSession: true)
                 applyDisplayControls()
                 view.onCommand = { [weak self] in self?.handle($0) }
+                view.onConfirmedPresentationLatency = { [weak self] ageMs in
+                    guard let self, revision == self.generation, self.sourceConnected,
+                          ageMs.isFinite, ageMs > 0, ageMs < 150 else { return }
+                    // Same-Hz cadence changes can leave an old original in flight.
+                    // Reject ages older than the first capture of the new cadence.
+                    if self.confirmedPresentationMs == nil,
+                       ageMs * 1e6 > Double(nowNS()) - Double(self.cadenceStartCaptureNS) { return }
+                    self.confirmedPresentationMs = ageMs
+                    if self.options.audioEnabled { self.syncTiming() }
+                }
                 view.onTelemetry = { [weak self, weak view] snapshot in
                     guard let self, let view, revision == self.generation,
                           self.options.controls.recordTelemetryLog, let upstream = self.latestUpstream else { return }
@@ -452,6 +472,9 @@ final class LiveApp: NSObject, NSApplicationDelegate, ObservableObject {
                         snapshot: snapshot,
                         upstream: upstream,
                         displayGpuMs: view.latestDisplayMeasurement?.gpuMs,
+                        sourceFourCC: self.options.mode == "uvc" ? self.options.format.rawValue : "bgra8Unorm",
+                        queueAgeMs: view.latestQueueAgeMs,
+                        captureToPresentedMs: view.latestConfirmedPresentationLatencyMs,
                         pacingCounters: view.pacingCounters,
                         edrEnabled: self.options.controls.color.edr.isEnabled,
                         splitEnabled: self.options.controls.split.isEnabled,
@@ -641,16 +664,21 @@ final class LiveApp: NSObject, NSApplicationDelegate, ObservableObject {
                 let devices = try AudioDeviceDiscovery.devices()
                 func uid(_ selector: String?, input: Bool) throws -> String? {
                     guard let selector else { return nil }
+                    guard !selector.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                        throw UsageError("Audio device name or UID cannot be empty.")
+                    }
                     let eligible = devices.filter { input ? $0.inputChannelCount > 0 : $0.outputChannelCount > 0 }
                     if let exact = eligible.first(where: { $0.uid == selector }) { return exact.uid }
                     let matches = eligible.filter { $0.name.localizedCaseInsensitiveContains(selector) }
-                    guard matches.count == 1 else { throw UsageError("Select a connected, unambiguous audio device for '\(selector)'.") }
-                    return matches[0].uid
+                    guard matches.count <= 1 else { throw UsageError("Ambiguous audio device '\(selector)'. Select by UID.") }
+                    // Picker UIDs and CLI names share one field. An unmatched UID
+                    // is opaque; keep it pinned so HAL can reconnect it later.
+                    return matches.first?.uid ?? selector
                 }
                 audio.isMuted = options.controls.muted
                 syncTiming()
                 let input = try uid(options.audioInput, input: true)
-                let selected = devices.first { $0.uid == input } ?? AudioDeviceDiscovery.preferredInput(in: devices)
+                let selected = input == nil ? AudioDeviceDiscovery.preferredInput(in: devices) : devices.first { $0.uid == input }
                 audio.downmixMode = options.downmix.mode(channels: selected?.inputChannelCount ?? 0)
                 try audio.start(inputUID: input, outputUID: uid(options.audioOutput, input: false))
             } catch {
@@ -664,7 +692,9 @@ final class LiveApp: NSObject, NSApplicationDelegate, ObservableObject {
 
     func syncTiming() {
         let timing: AudioVideoTiming
-        if !options.controls.syncAudio || options.backend == .passthrough { timing = .passthrough }
+        if !options.controls.syncAudio || options.backend == .passthrough || options.suppressesLiveInterpolation(for: cadence) {
+            timing = .passthrough
+        }
         else {
             timing = switch cadence {
             case .fps30In60: options.multiplier == .x2 ? .fps30To60 : .fps30To120
@@ -673,7 +703,12 @@ final class LiveApp: NSObject, NSApplicationDelegate, ObservableObject {
             case .unknown: .passthrough
             }
         }
-        audio.setVideoTiming(timing, pipelineLatencyMs: timing == .passthrough ? 0 : measuredPipelineMs,
+        // Confirmed original-frame age already includes the lookahead that audio adds.
+        let pipelineLatencyMs = confirmedPresentationMs.map { ageMs in
+            let baseMs = timing.delayMs(pipelineLatencyMs: 0, manualTrimMs: 0)
+            return max(0, ageMs - baseMs)
+        } ?? measuredPipelineMs
+        audio.setVideoTiming(timing, pipelineLatencyMs: timing == .passthrough ? 0 : pipelineLatencyMs,
                              manualTrimMs: options.audioTrim)
     }
 
@@ -712,6 +747,7 @@ final class LiveApp: NSObject, NSApplicationDelegate, ObservableObject {
         var transportParts: [String] = []
         if options.mode == "uvc" {
             transportParts.append(options.transport == .mjpeg ? "mjpeg" : "raw")
+            if options.transport == .raw, let rawFPSWarning { transportParts.append("\(rawFPSWarning)fps⚠") }
             let kMode = options.controls.restoration.resolvedKernelMode(isMJPEG: options.transport == .mjpeg)
             if kMode == 2 { transportParts.append(lang.text("画质还原", "Restore")) }
             else if kMode == 1 { transportParts.append(lang.text("色度重建", "Chroma")) }
@@ -757,15 +793,35 @@ final class LiveApp: NSObject, NSApplicationDelegate, ObservableObject {
         )
     }
 
+    private func updateTransportWarning(_ batch: PresentationBatch) {
+        var warning: Int?
+        if options.mode == "uvc", options.transport == .raw, options.width == 3840, options.fps >= 59,
+           batch.captureFPS > 1, batch.captureFPS < options.fps * 0.85 {
+            // Admission timestamps are monotonic in sink order, independent of display stalls.
+            let since = lowRawFPSSinceNS ?? batch.admissionNS
+            lowRawFPSSinceNS = since
+            if batch.admissionNS - since >= 2_000_000_000 { warning = Int(batch.captureFPS.rounded()) }
+        } else {
+            lowRawFPSSinceNS = nil
+        }
+        guard warning != rawFPSWarning else { return }
+        rawFPSWarning = warning
+        updateSourceDescription()
+    }
+
     private func present(_ batch: PresentationBatch, estimator: (any FlowEstimator)?, revision: Int) async throws {
         guard revision == generation, let display else { return }
         if cadence != batch.cadence {
+            confirmedPresentationMs = nil
+            cadenceStartCaptureNS = batch.original.captureHostTimeNs
             cadence = batch.cadence
-            if options.target == nil, cadence != .unknown {
-                rate = options.displayHz(for: cadence)
+            let requested = options.displayHz(for: cadence)
+            if cadence != .unknown, requested != rate {
+                rate = requested
                 display.setRate(rate == 120 ? .hz120 : .hz60)
             }
         }
+        updateTransportWarning(batch)
         let frame = batch.original
         // UVCFrameSource publishes decoded RGB. Report the negotiated source
         // format's range, not invented pre-decode extrema from clipped RGB.
@@ -789,7 +845,8 @@ final class LiveApp: NSObject, NSApplicationDelegate, ObservableObject {
         // A suppressed midpoint still incurred compute latency before presentation.
         measuredPipelineMs = batch.timings.warpMs == 0 ? 0 :
             timings.flowMs + timings.warpMs + (display.latestDisplayMeasurement?.gpuMs ?? 0)
-        if options.audioEnabled { syncTiming() }
+        // Once confirmed, only feed the engine's EMA on new presentation feedback.
+        if options.audioEnabled, confirmedPresentationMs == nil { syncTiming() }
         try display.present(frame, generated: batch.generated, telemetry: telemetry)
         videoRecorder?.offer(batch)
         if options.log, elapsedMS(lastLog) >= 1000 {

@@ -6,7 +6,7 @@ import VaelisCore
 public struct DisplayMeasurement: Sendable {
     public let scalerPath: String
     public let gpuMs: Double        // Complete display submission, including any native YCbCr decode.
-    public let metalFXMs: Double    // Active scaler pass (legacy field name); zero for the 1:1 path.
+    public let metalFXMs: Double    // Scaler pass including any fused color transform; zero for 1:1.
     public let width, height: Int
 }
 
@@ -207,13 +207,19 @@ final class DisplayRenderSlot {
                 scratch = input
             }
         }
+        let usesLanczos = !direct && options.color.scalerMode == .lanczos3AR
+        let fuseLanczosComposite = usesLanczos && options.isNeeded && options.color.casStrength == 0
+            && !options.split.isEnabled && !options.calibrationPattern
+        let separateComposite = options.isNeeded && !fuseLanczosComposite
         var scaleTarget = output
-        if options.isNeeded && !direct {
+        if separateComposite && !direct {
             scaleTarget = try reusableTexture(drawableStaging, width: output.width, height: output.height,
                                               format: output.pixelFormat)
             drawableStaging = scaleTarget
+        } else if fuseLanczosComposite {
+            // Release a previous split/CAS surface on return to direct output.
+            drawableStaging = nil
         }
-        let usesLanczos = !direct && options.color.scalerMode == .lanczos3AR
         let activeLanczos = usesLanczos ? try lanczosScaler() : nil
         let activeScaler = direct || usesLanczos ? nil : try spatialScaler(input: input, output: scaleTarget)
         defer {
@@ -236,6 +242,7 @@ final class DisplayRenderSlot {
             }
         }
 
+        let lanczosPass: Lanczos3Scaler.Pass?
         allocator.reset()
         buffer.beginCommandBuffer(allocator: allocator)
         do {
@@ -243,13 +250,14 @@ final class DisplayRenderSlot {
             if raw !== frame {
                 for texture in raw.textures { residency.addAllocation(texture) }
             }
-            if options.isNeeded { residency.addAllocation(composite.parameters) }
+            if separateComposite { residency.addAllocation(composite.parameters) }
             if convert && input !== output { residency.addAllocation(input) }
             // CAMetalLayer maintains its drawable and presentation resources.
             if slot == nil { residency.addAllocation(output) }
             if scaleTarget !== output { residency.addAllocation(scaleTarget) }
             if convert { residency.addAllocation(conversion.parameters) }
-            if let activeLanczos { residency.addAllocation(activeLanczos.phases) }
+            lanczosPass = try activeLanczos?.prepare(input: input, output: scaleTarget,
+                                                     composite: fuseLanczosComposite ? options : nil, residency: residency)
             residency.commit()
             buffer.useResidencySet(residency)
             if let slot { buffer.useResidencySet(slot.residency) }
@@ -261,11 +269,11 @@ final class DisplayRenderSlot {
                 activeScaler.inputContentHeight = input.height
                 activeScaler.outputTexture = scaleTarget
                 activeScaler.encode(commandBuffer: buffer)
-            } else if let activeLanczos {
-                try activeLanczos.encode(input: input, output: scaleTarget, buffer: buffer)
+            } else if let lanczosPass {
+                try lanczosPass.encode(buffer: buffer)
             }
             if !direct { buffer.writeTimestamp(counterHeap: counters, index: 1) }
-            if options.isNeeded {
+            if separateComposite {
                 try composite.encode(enhanced: direct ? input : scaleTarget, raw: raw, output: output,
                                      options: options, scalerStages: direct ? [] : (usesLanczos ? .dispatch : .all), buffer: buffer)
             } else if needsDrawableBlit || (direct && !convert) {
@@ -288,8 +296,12 @@ final class DisplayRenderSlot {
 
         let name = usesLanczos ? "Lanczos3-AR" : "MTL4FXSpatialScaler"
         let path = direct ? "Direct1:1" : "\(name)(\(frame.width)x\(frame.height)->\(output.width)x\(output.height))"
-        let activePath = needsDrawableBlit ? path + "+DrawableBlit" : path
-        let pathLabel = options.isNeeded ? activePath + "+DisplayComposite" : activePath
+        let activePath = lanczosPass?.minify == true ? path + "+Minify" : path
+        let pathLabel: String
+        if fuseLanczosComposite { pathLabel = activePath + "+FusedComposite" }
+        else if separateComposite { pathLabel = activePath + "+DisplayComposite" }
+        else if needsDrawableBlit { pathLabel = activePath + "+DrawableBlit" }
+        else { pathLabel = activePath }
         let commitOptions = MTL4CommitOptions()
         let resources = FeedbackResources(counters: counters, residency: residency, output: output)
         commitOptions.addFeedbackHandler { [ticksPerSecond] feedback in

@@ -20,15 +20,28 @@ enum ANEHybridShaders {
     float2 rawCenter(float2 q, uint2 size, uint factor) {
         return clamp(q / float(factor), float2(0.5f), float2(size/factor)-0.5f);
     }
+    constant uint s [[function_constant(0)]];
+
+    float4 deltaAt(Image raw, float2 q, uint h) {
+        float4 delta;
+        for (uint k=0;k<4;++k) delta[k]=raw.sample(linearPixel,q+float2(0,k*h)).r;
+        return delta;
+    }
+
+    void writeFeatures(device half* dst, uint plane, float4 a, float4 b, float4 fa, float4 fb) {
+        for (uint k=0;k<3;++k) { dst[k*plane]=half(a[k]); dst[(3+k)*plane]=half(b[k]); }
+        for (uint k=0;k<4;++k) { dst[(6+k)*plane]=half(fa[k]); dst[(10+k)*plane]=half(fb[k]); }
+        dst[14*plane]=0.5h;
+    }
+
     kernel void prepareBlock(Image rgb0 [[texture(0)]], Image rgb1 [[texture(1)]],
                              Image feat0 [[texture(2)]], Image feat1 [[texture(3)]],
                              Image flow [[texture(4)]], Image raw [[texture(5)]],
-                             device half* output [[buffer(0)]], constant uint2& args [[buffer(1)]],
+                             device half* output [[buffer(0)]], constant uint& pitch [[buffer(1)]],
                              uint2 p [[thread_position_in_grid]]) {
-        uint s = args.x;
         uint2 size(rgb0.get_width(), rgb0.get_height());
-        uint plane = (size.y/s)*args.y;
-        device half* dst = output + p.y*args.y+p.x;
+        uint plane = (size.y/s)*pitch;
+        device half* dst = output + p.y*pitch+p.x;
         float2 center = (float2(p)+0.5f)*s;
         float4 a=0, b=0, fa=0, fb=0;
         if (s == 16) {
@@ -61,19 +74,37 @@ enum ANEHybridShaders {
             float4 scaled = flow.sample(linearPixel,center)/float(s);
             for (uint k=0; k<4; ++k) dst[(24+k)*plane] = half(scaled[k]);
         }
-        for (uint k=0;k<3;++k) { dst[k*plane]=half(a[k]); dst[(3+k)*plane]=half(b[k]); }
-        for (uint k=0;k<4;++k) { dst[(6+k)*plane]=half(fa[k]); dst[(10+k)*plane]=half(fb[k]); }
-        dst[14*plane]=0.5h;
+        writeFeatures(dst,plane,a,b,fa,fb);
+    }
+
+    // At full scale the decimator has a single tap. Round exactly once at
+    // the same FP16 boundary as the separate s=2 accumulate + s=1 prepare.
+    kernel void prepareBlock4(Image rgb0 [[texture(0)]], Image rgb1 [[texture(1)]],
+                              Image feat0 [[texture(2)]], Image feat1 [[texture(3)]],
+                              Read previous [[texture(4)]], Image raw [[texture(5)]], Write next [[texture(6)]],
+                              device half* output [[buffer(0)]], constant uint& pitch [[buffer(1)]],
+                              uint2 p [[thread_position_in_grid]]) {
+        uint2 size(rgb0.get_width(), rgb0.get_height());
+        uint plane = size.y*pitch, h = size.y/2;
+        device half* dst = output + p.y*pitch+p.x;
+        float2 center = float2(p)+0.5f;
+        float2 q = rawCenter(center,size,2);
+        half4 flow4 = half4(deltaAt(raw,q,h)*2.0f + float4(previous.read(p)));
+        next.write(flow4,p);
+        float4 d = float4(flow4);
+        writeFeatures(dst,plane,rgb0.sample(linearPixel,center+d.xy),rgb1.sample(linearPixel,center+d.zw),
+                      feat0.sample(linearPixel,center+d.xy),feat1.sample(linearPixel,center+d.zw));
+        for (uint k=0;k<9;++k) dst[(15+k)*plane]=half(raw.sample(linearPixel,q+float2(0,(4+k)*h)).r);
+        for (uint k=0;k<4;++k) dst[(24+k)*plane]=flow4[k];
     }
 
     kernel void accumulateFlow(Image raw [[texture(0)]], Read previous [[texture(1)]],
                                Write flow [[texture(2)]], Write mask [[texture(3)]],
-                               constant uint& s [[buffer(0)]], uint2 p [[thread_position_in_grid]]) {
+                               uint2 p [[thread_position_in_grid]]) {
         uint2 size(flow.get_width(),flow.get_height());
         float2 q = rawCenter(float2(p)+0.5f,size,s);
         uint h = size.y/s;
-        float4 delta;
-        for (uint k=0;k<4;++k) delta[k]=raw.sample(linearPixel,q+float2(0,k*h)).r;
+        float4 delta=deltaAt(raw,q,h);
         flow.write(half4(delta*s + (s==16 ? float4(0) : float4(previous.read(p)))),p);
         if (s==1) {
             float logit=raw.read(p+uint2(0,4*h)).r;

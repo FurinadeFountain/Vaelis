@@ -72,16 +72,149 @@ import VaelisCore
     #expect(slots.droppedFrames == 0)
 }
 
+@Test func staleGroupsRecoverWithoutCapacityPressure() {
+    var pairs = PresentationSlots<Int>()
+    pairs.enqueueGroup(generated: [1], original: 2, enqueuedAt: 0)
+    pairs.enqueueGroup(generated: [3], original: 4, enqueuedAt: 0.033)
+    #expect(pairs.expireStale(now: 0.050, maxAge: 0.045) == 2)
+    #expect(pairs.depth == 2 && pairs.expiredFrames == 2 && pairs.droppedFrames == 0)
+    #expect(pairs.begin() == 3)
+    pairs.finish()
+    // Another stall with only the source left must not blank the display.
+    #expect(pairs.expireStale(now: 0.150, maxAge: 0.045) == 0)
+    #expect(pairs.begin() == 4)
+
+    var quads = PresentationSlots<Int>()
+    quads.enqueueGroup(generated: [1, 2, 3], original: 4, enqueuedAt: 0)
+    quads.enqueueGroup(generated: [5, 6, 7], original: 8, enqueuedAt: 0.033)
+    #expect(quads.expireStale(now: 0.080, maxAge: 0.028) == 7)
+    #expect(quads.depth == 1 && quads.expiredFrames == 7 && quads.droppedFrames == 0)
+    quads.enqueueGroup(generated: [9, 10, 11], original: 12, enqueuedAt: 0.081)
+    for expected in 8...12 {
+        #expect(quads.begin() == expected)
+        quads.finish()
+    }
+}
+
+@Test func staleGeneratedSuffixRetainsOriginalAndValidEvictionBoundary() {
+    var slots = PresentationSlots<Int>()
+    slots.enqueueGroup(generated: [1, 2, 3], original: 4, enqueuedAt: 0)
+    #expect(slots.begin() == 1)
+    #expect(slots.expireStale(now: 0.028, maxAge: 0.028) == 0)
+    #expect(slots.expireStale(now: 0.050, maxAge: 0.028) == 2)
+    #expect(slots.inFlight && slots.depth == 2)
+    slots.finish()
+    slots.enqueuePair(midpoint: 5, original: 6)
+    slots.enqueuePair(midpoint: 7, original: 8)
+    #expect(slots.droppedFrames == 1)
+    for expected in 5...8 {
+        #expect(slots.begin() == expected)
+        slots.finish()
+    }
+}
+
+@Test func healthyBuffered120HzPairsAndQuadsNeverSelfExpire() {
+    // 60 -> 120 Hz with an initial 2-pair cushion (raw queue ages up to ~33 ms)
+    // plus +/-3.5 ms flow jitter: the old 28 ms threshold self-evicted healthy frames.
+    var pairs = PresentationSlots<Int>()
+    let period120 = DisplayRate.hz120.framePeriod
+    let maxAge120 = DisplayRate.hz120.maxStaleAge
+    pairs.enqueuePair(midpoint: 0, original: 1, enqueuedAt: 0.0)
+    pairs.enqueuePair(midpoint: 2, original: 3, enqueuedAt: 0.016)
+    var nextPair = 2
+    var displayed = [Int]()
+    for vsync in 0..<2500 {
+        let now = 0.020 + Double(vsync) * period120
+        pairs.finish()
+        while nextPair < 1200 {
+            let jitter = (nextPair % 3 == 0 ? 0.0035 : (nextPair % 3 == 1 ? -0.0025 : 0.001))
+            let ready = Double(nextPair) * (1.0 / 60.0) + jitter
+            guard ready <= now else { break }
+            pairs.enqueuePair(midpoint: 2 * nextPair, original: 2 * nextPair + 1, enqueuedAt: ready)
+            nextPair += 1
+        }
+        pairs.expireStale(now: now, maxAge: maxAge120, framePeriod: period120)
+        if let frame = pairs.begin() { displayed.append(frame) }
+    }
+    #expect(displayed == Array(0..<2400))
+    #expect(pairs.expiredFrames == 0 && pairs.droppedFrames == 0)
+
+    // 30 -> 120 Hz (4x) with 2 buffered quads (maxPending = 8): a group's own
+    // playout spans 25 ms before any buffering delay.
+    var quads = PresentationSlots<Int>()
+    quads.enqueueGroup(generated: [0, 1, 2], original: 3, enqueuedAt: 0.0)
+    quads.enqueueGroup(generated: [4, 5, 6], original: 7, enqueuedAt: 0.033)
+    var nextQuad = 2
+    var quadOut = [Int]()
+    for vsync in 0..<900 {
+        let now = 0.036 + Double(vsync) * period120
+        quads.finish()
+        while nextQuad < 200 {
+            let jitter = nextQuad.isMultiple(of: 2) ? 0.003 : -0.002
+            let ready = Double(nextQuad) * (1.0 / 30.0) + jitter
+            guard ready <= now else { break }
+            let base = 4 * nextQuad
+            quads.enqueueGroup(generated: [base, base + 1, base + 2], original: base + 3, enqueuedAt: ready)
+            nextQuad += 1
+        }
+        quads.expireStale(now: now, maxAge: maxAge120, framePeriod: period120)
+        if let frame = quads.begin() { quadOut.append(frame) }
+    }
+    #expect(quadOut == Array(0..<800))
+    #expect(quads.expiredFrames == 0 && quads.droppedFrames == 0)
+}
+
+@Test func partialPrefixExpiryPreservesGroupRemainingCountsOnCapacityEviction() {
+    let period120 = DisplayRate.hz120.framePeriod
+    let maxAge120 = DisplayRate.hz120.maxStaleAge
+    var quads = PresentationSlots<Int>()
+    quads.enqueueGroup(generated: [1, 2, 3], original: 4, enqueuedAt: 0.0)
+    quads.enqueueGroup(generated: [5, 6, 7], original: 8, enqueuedAt: 0.040)
+    // At t = 0.055 s: slot 0 (excess 55 ms > 50 ms) expires, while slot 1..3
+    // (excess 46.7 / 38.3 / 30.0 ms) remain intact with valid suffix counts 3, 2, 1.
+    #expect(quads.expireStale(now: 0.055, maxAge: maxAge120, framePeriod: period120) == 1)
+    #expect(quads.depth == 7 && quads.expiredFrames == 1 && quads.droppedFrames == 0)
+    // Enqueuing a third quad must evict exactly the 3 surviving slots of group 1
+    // (leaving group 2 and group 3 intact).
+    quads.enqueueGroup(generated: [9, 10, 11], original: 12, enqueuedAt: 0.056)
+    #expect(quads.droppedFrames == 3)
+    var out = [Int]()
+    while let frame = quads.begin() {
+        out.append(frame)
+        quads.finish()
+    }
+    #expect(out == Array(5...12))
+
+    // A genuine 100 ms stall at 60 Hz expires the stale pair and keeps the newer pair.
+    var pairs60 = PresentationSlots<Int>()
+    pairs60.enqueuePair(midpoint: 1, original: 2, enqueuedAt: 0.0)
+    pairs60.enqueuePair(midpoint: 3, original: 4, enqueuedAt: 0.080)
+    #expect(pairs60.expireStale(now: 0.105, maxAge: DisplayRate.hz60.maxStaleAge,
+                                framePeriod: DisplayRate.hz60.framePeriod) == 2)
+    #expect(pairs60.begin() == 3)
+}
+
+@Test func captureAndPresentationUseSameUptimeEpoch() {
+    let before = CACurrentMediaTime()
+    let host = Double(DispatchTime.now().uptimeNanoseconds) / 1e9
+    let after = CACurrentMediaTime()
+    #expect(host >= before - 0.005 && host <= after + 0.005)
+}
+
 private func splitFrame(_ context: Metal4Context, width: Int, height: Int,
                         left: UInt32 = 0xff00ff00, right: UInt32 = 0xffff0000) throws -> CapturedFrame {
+    let row = Array(repeating: left, count: width / 2)
+            + Array(repeating: right, count: width - width / 2)
+    return try repeatedRowFrame(context, row: row, height: height)
+}
+
+private func repeatedRowFrame(_ context: Metal4Context, row: [UInt32], height: Int) throws -> CapturedFrame {
+    let width = row.count
     let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width,
                                                               height: height, mipmapped: false)
     descriptor.usage = .shaderRead
     descriptor.storageMode = .shared
     let texture = try #require(context.device.makeTexture(descriptor: descriptor))
-    // An opaque green/red edge. Reuse one scanline instead of building a 4K CPU image.
-    let row = Array(repeating: left, count: width / 2)
-            + Array(repeating: right, count: width - width / 2)
     row.withUnsafeBytes { bytes in
         for y in 0..<height {
             texture.replace(region: MTLRegionMake2D(0, y, width, 1), mipmapLevel: 0,
@@ -250,14 +383,18 @@ private final class DisplayLinkProbe: NSObject, @preconcurrency CAMetalDisplayLi
 }
 
 @MainActor @Test func edrSplitCompositePresentsToRealFP16Drawable() async throws {
-    try await exerciseDrawable(edr: true)
+    try await exerciseDrawable(edr: true, split: true)
 }
 
 @MainActor @Test func lanczosTargetsNonPrivateDrawableWithoutBlit() async throws {
     try await exerciseDrawable(edr: false, mode: .lanczos3AR)
 }
 
-@MainActor private func exerciseDrawable(edr: Bool, mode: DisplayScalerMode = .metalFX) async throws {
+@MainActor @Test func lanczosFusedEDRPresentsToRealFP16Drawable() async throws {
+    try await exerciseDrawable(edr: true, mode: .lanczos3AR)
+}
+
+@MainActor private func exerciseDrawable(edr: Bool, mode: DisplayScalerMode = .metalFX, split: Bool = false) async throws {
     let context = try Metal4Context()
     let renderer = try DisplayRenderSlot(context: context)
     let frame = try splitFrame(context, width: 320, height: 180)
@@ -273,7 +410,7 @@ private final class DisplayLinkProbe: NSObject, @preconcurrency CAMetalDisplayLi
     let probe = DisplayLinkProbe()
     let link = CAMetalDisplayLink(metalLayer: layer)
     let options = CompositeOptions(color: .init(edr: .init(isEnabled: edr), scalerMode: mode),
-                                   split: .init(isEnabled: edr), screenHeadroom: 2)
+                                   split: .init(isEnabled: split), screenHeadroom: 2)
     var storage: MTLStorageMode?
     probe.submit = { drawable in
         #expect(drawable.texture.pixelFormat == options.color.pixelFormat)
@@ -300,7 +437,9 @@ private final class DisplayLinkProbe: NSObject, @preconcurrency CAMetalDisplayLi
     #expect(result.metalFXMs > 0)
     let path = mode == .metalFX ? "MTL4FXSpatialScaler" : "Lanczos3-AR"
     #expect(result.scalerPath.hasPrefix("\(path)(320x180->640x360)"))
-    if edr {
+    if edr && mode == .lanczos3AR && !split {
+        #expect(result.scalerPath == "Lanczos3-AR(320x180->640x360)+FusedComposite")
+    } else if edr {
         #expect(result.scalerPath.hasSuffix("+DisplayComposite"))
     } else if mode == .lanczos3AR {
         #expect(result.scalerPath == "Lanczos3-AR(320x180->640x360)")
@@ -625,6 +764,37 @@ private final class DisplayLinkProbe: NSObject, @preconcurrency CAMetalDisplayLi
     }
 }
 
+@Test func xdrVibrancePreservesP3LuminanceAtBothGamutLimits() async throws {
+    let context = try Metal4Context()
+    let renderer = try Metal4FXUpscaler(context: context)
+    // Saturated Rec.709 primaries and secondaries, then D65 gray and peak white.
+    let pairs: [(UInt32, UInt32)] = [(0xffff0000, 0xff00ff00), (0xff0000ff, 0xff00ffff),
+                                    (0xffff00ff, 0xffffff00), (0xffdddddd, 0xffffffff)]
+    let weights = SIMD3<Float>(0.228975, 0.691739, 0.079287)
+    for (left, right) in pairs {
+        let frame = try splitFrame(context, width: 64, height: 32, left: left, right: right)
+        for headroom: Float in [1, 2, 4] {
+            func pixels(vibrance: Float) async throws -> [SIMD4<Float16>] {
+                let edr = EDRSettings(isEnabled: true, highlightBoost: 4, kneeStart: 0.70,
+                                      maxHeadroomOverride: headroom, gamutVibrance: vibrance)
+                let output = try await renderer.renderOffscreen(frame, width: 64, height: 32, colorSettings: .init(edr: edr))
+                return try await readback(output.frame, xs: [16, 48], context: context, type: SIMD4<Float16>.self)
+            }
+            let reference = try await pixels(vibrance: 0)
+            let expanded = try await pixels(vibrance: 0.5)
+            for (i, code) in [left, right].enumerated() {
+                let label = "Rec.709 \(String(code, radix: 16)), headroom \(headroom)"
+                let a = reference[i], b = expanded[i]
+                let rgb = SIMD3(Float(b.x), Float(b.y), Float(b.z))
+                let delta = rgb - SIMD3(Float(a.x), Float(a.y), Float(a.z))
+                #expect(rgb.min() >= 0 && rgb.max() <= headroom + 1e-3, "\(label)")
+                #expect(abs((delta * weights).sum()) < 2e-3, "\(label)")
+                if code == 0xffdddddd || code == 0xffffffff { #expect(a == b, "\(label)") }
+            }
+        }
+    }
+}
+
 @Test func xdrCalibrationChartLocksSDRWhiteAndLiftsHighlightBoxes() async throws {
     let recs = XDRCalibrationRecommendation.presets(activeHeadroom: 3.0)
     #expect(recs.count == 3)
@@ -772,9 +942,160 @@ private final class DisplayLinkProbe: NSObject, @preconcurrency CAMetalDisplayLi
     }
 }
 
-@Test func benchmarkLanczos4KFP16To5KFP16() async throws {
+/// Recreate the pre-fusion command on the GPU. No split divider, epsilon CAS
+/// or extra submission: only the intermediate texture and composite differ.
+private final class StagedLanczosReference {
+    let context: Metal4Context
+    let scaler: Lanczos3Scaler
+    let composite: DisplayComposite
+    var staging: (any MTLTexture)?
+
+    init(_ context: Metal4Context) throws {
+        self.context = context
+        scaler = try Lanczos3Scaler(context: context)
+        composite = try DisplayComposite(context: context)
+    }
+
+    func render(_ input: CapturedFrame, width: Int, height: Int,
+                color: DisplayColorSettings) async throws -> (frame: CapturedFrame, gpuMs: Double) {
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: color.pixelFormat, width: width,
+                                                              height: height, mipmapped: false)
+        desc.storageMode = .private
+        desc.usage = [.shaderRead, .shaderWrite, .renderTarget]
+        if staging?.width != width || staging?.height != height || staging?.pixelFormat != color.pixelFormat {
+            staging = context.device.makeTexture(descriptor: desc)
+        }
+        let intermediate = try #require(staging)
+        let output = try #require(context.device.makeTexture(descriptor: desc))
+        let allocator = try #require(context.device.makeCommandAllocator())
+        let command = try #require(context.device.makeCommandBuffer())
+        let set = try context.device.makeResidencySet(descriptor: MTLResidencySetDescriptor())
+        let pass = try scaler.prepare(input: input.textures[0], output: intermediate, composite: nil, residency: set)
+        set.addAllocation(input.textures[0])
+        set.addAllocation(intermediate)
+        set.addAllocation(output)
+        set.addAllocation(composite.parameters)
+        set.commit()
+        command.beginCommandBuffer(allocator: allocator)
+        command.useResidencySet(set)
+        try pass.encode(buffer: command)
+        try composite.encode(enhanced: intermediate, raw: input, output: output, options: .init(color: color),
+                             scalerStages: .dispatch, buffer: command)
+        command.endCommandBuffer()
+        let ms: Double = try await withCheckedThrowingContinuation { continuation in
+            let options = MTL4CommitOptions()
+            options.addFeedbackHandler { feedback in
+                if let error = feedback.error { continuation.resume(throwing: error) }
+                else { continuation.resume(returning: (feedback.gpuEndTime - feedback.gpuStartTime) * 1000) }
+            }
+            context.commandQueue.commit([command], options: options)
+        }
+        withExtendedLifetime((allocator, command, set, input, self)) {}
+        return (try CapturedFrame(texture: output, presentationTimeNs: 0, captureHostTimeNs: 0, frameIndex: 0), ms)
+    }
+}
+
+@Test func lanczosFusedColorMatchesStagedComposite() async throws {
     let context = try Metal4Context()
     let renderer = try Metal4FXUpscaler(context: context)
+    let staged = try StagedLanczosReference(context)
+    let patches: [UInt32] = [0xff000000, 0xff0d0d0d, 0xff808080, 0xffdaab8f, 0xff00ffff,
+                             0xffff0000, 0xff0000ff, 0xffffff00, 0xffffffff]
+    let row = patches.flatMap { Array(repeating: $0, count: 16) }
+    let frame = try repeatedRowFrame(context, row: row, height: 16)
+    let weights = SIMD3<Float>(0.228975, 0.691739, 0.079287)
+    var maxError: Float = 0, maxLumaDrift: Float = 0
+    for (width, height) in [(192, 21), (96, 11)] {
+        let xs = Array(0..<width)
+        let path = "Lanczos3-AR(144x16->\(width)x\(height))" + (width < row.count ? "+Minify" : "") + "+FusedComposite"
+        for space in [DisplayColorSpace.sRGB, .displayP3] {
+            let color = DisplayColorSettings(colorSpace: space, scalerMode: .lanczos3AR)
+            let actual = try await renderer.renderOffscreen(frame, width: width, height: height, colorSettings: color)
+            let expected = try await staged.render(frame, width: width, height: height, color: color)
+            #expect(actual.measurement.scalerPath == path)
+            let a = try await sample(actual.frame, xs: xs, context: context)
+            let b = try await sample(expected.frame, xs: xs, context: context)
+            #expect(a == b)
+        }
+        for headroom: Float in [1, 2, 4] {
+            var baseline = [SIMD3<Float>]()
+            for vibrance: Float in [0, 0.5] {
+                let edr = EDRSettings(isEnabled: true, highlightBoost: 4, maxHeadroomOverride: headroom, gamutVibrance: vibrance)
+                let color = DisplayColorSettings(edr: edr, scalerMode: .lanczos3AR)
+                let actual = try await renderer.renderOffscreen(frame, width: width, height: height, colorSettings: color)
+                let expected = try await staged.render(frame, width: width, height: height, color: color)
+                #expect(actual.measurement.scalerPath == path)
+                let a = try await readback(actual.frame, xs: xs, context: context, type: SIMD4<Float16>.self)
+                let b = try await readback(expected.frame, xs: xs, context: context, type: SIMD4<Float16>.self)
+                for x in xs {
+                    let rgb = SIMD3(Float(a[x].x), Float(a[x].y), Float(a[x].z))
+                    #expect(a[x].w == 1 && rgb.min() >= 0 && rgb.max() <= headroom)
+                    for channel in 0..<4 {
+                        let delta = abs(Float(a[x][channel]) - Float(b[x][channel]))
+                        #expect(delta.isFinite)
+                        maxError = max(maxError, delta)
+                    }
+                    if vibrance == 0 { baseline.append(rgb) }
+                    else {
+                        let drift = abs(((rgb - baseline[x]) * weights).sum())
+                        // Two independently rounded FP16 colors. Above 2.0 a single
+                        // channel's ULP already exceeds 1e-3. Bound Y by the actual
+                        // half-ULPs, plus FP32 math and rounded P3 coefficients.
+                        var rounding: Float = 0
+                        for c in 0..<3 {
+                            rounding += weights[c] * 0.5 * (Float(a[x][c].ulp) + Float(Float16(baseline[x][c]).ulp))
+                        }
+                        #expect(drift <= rounding + 5e-6)
+                        maxLumaDrift = max(maxLumaDrift, drift)
+                    }
+                }
+            }
+        }
+    }
+    print("Lanczos3-AR fused vs staged EDR max error \(maxError); FP16 P3 vibrance max |ΔY| \(maxLumaDrift)")
+    #expect(maxError < 1e-3)
+}
+
+@Test func lanczosRequiresStagingForNonPointwiseOptions() async throws {
+    let context = try Metal4Context()
+    let renderer = try Metal4FXUpscaler(context: context)
+    let input = try splitFrame(context, width: 64, height: 32)
+    for (sharpen, split, chart) in [(true, false, false), (false, true, false), (false, false, true)] {
+        let color = DisplayColorSettings(edr: .init(isEnabled: true), casStrength: sharpen ? 0.2 : 0, scalerMode: .lanczos3AR)
+        let output = try await renderer.renderOffscreen(input, width: 96, height: 48, colorSettings: color,
+                                                        splitCompare: .init(isEnabled: split), calibrationPattern: chart)
+        #expect(output.measurement.scalerPath == "Lanczos3-AR(64x32->96x48)+DisplayComposite")
+    }
+}
+
+@Test func benchmarkLanczosFusedEDR4KFP16To5KFP16() async throws {
+    let context = try Metal4Context()
+    let renderer = try Metal4FXUpscaler(context: context)
+    let staged = try StagedLanczosReference(context)
+    let input = try textured4KFrame(context)
+    let color = DisplayColorSettings(edr: .init(isEnabled: true, maxHeadroomOverride: 2),
+                                     casStrength: 0, scalerMode: .lanczos3AR)
+    var before = [Double](), after = [Double]()
+    // Alternate order across pairs to limit bias from GPU frequency changes.
+    for i in 0..<26 {
+        for fused in [i.isMultiple(of: 2), !i.isMultiple(of: 2)] {
+            if fused {
+                let result = try await renderer.renderOffscreen(input, width: 5120, height: 2880, colorSettings: color)
+                #expect(result.measurement.scalerPath == "Lanczos3-AR(3840x2160->5120x2880)+FusedComposite")
+                if i >= 5 { after.append(result.measurement.gpuMs) }
+            } else {
+                let result = try await staged.render(input, width: 5120, height: 2880, color: color)
+                if i >= 5 { before.append(result.gpuMs) }
+            }
+        }
+    }
+    #expect((before + after).allSatisfy { $0.isFinite && $0 > 0 })
+    let a = before.sorted()[10], b = after.sorted()[10]
+    print(String(format: "%@ Lanczos3-AR FP16 4K→5K EDR CAS=0 (21 warm pairs) GPU p50 staged %.4f ms fused %.4f ms (%.2fx)",
+                 context.device.name, a, b, a / b))
+}
+
+private func textured4KFrame(_ context: Metal4Context) throws -> CapturedFrame {
     let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: 3840, height: 2160, mipmapped: false)
     desc.usage = .shaderRead
     desc.storageMode = .shared
@@ -793,7 +1114,13 @@ private final class DisplayLinkProbe: NSObject, @preconcurrency CAMetalDisplayLi
                             withBytes: pixels.baseAddress! + (y % 32) * 3840 * 8, bytesPerRow: 3840 * 8)
         }
     }
-    let input = try CapturedFrame(texture: texture, presentationTimeNs: 0, captureHostTimeNs: 0, frameIndex: 0)
+    return try CapturedFrame(texture: texture, presentationTimeNs: 0, captureHostTimeNs: 0, frameIndex: 0)
+}
+
+@Test func benchmarkLanczos4KFP16To5KFP16() async throws {
+    let context = try Metal4Context()
+    let renderer = try Metal4FXUpscaler(context: context)
+    let input = try textured4KFrame(context)
     for mode in DisplayScalerMode.allCases {
         let options = DisplayColorSettings(edr: .init(isEnabled: true, maxHeadroomOverride: 2),
                                            casStrength: 0.2, scalerMode: mode)
@@ -808,6 +1135,47 @@ private final class DisplayLinkProbe: NSObject, @preconcurrency CAMetalDisplayLi
         print(String(format: "%@ FP16 4K→5K (11 warm samples) %@ GPU p50 %.3f ms max %.3f ms; including EDR + luma sharpen p50 %.3f ms",
                      context.device.name, path, scaler.sorted()[5], scaler.max()!, total.sorted()[5]))
     }
+}
+
+private func lanczosReference(_ position: Double, ratio: Double, _ at: (Int) -> Double) -> Double {
+    let scale = ratio > 1.01 ? ratio : 1
+    let radius = Int(ceil(3 * scale)), inner = Int(ceil(2 * scale))
+    let i = Int(floor(position)), phase = position - floor(position)
+    func sinc(_ x: Double) -> Double { x == 0 ? 1 : sin(.pi * x) / (.pi * x) }
+    var sum = 0.0, normalization = 0.0
+    for tap in (1-radius)...radius {
+        let x = (Double(tap) - phase) / scale
+        guard abs(x) < 3 else { continue }
+        let weight = sinc(x) * sinc(x / 3)
+        sum += weight * at(i + tap)
+        normalization += weight
+    }
+    let envelope = ((1-inner)...inner).map { at(i + $0) }
+    return min(envelope.max()!, max(envelope.min()!, sum / normalization))
+}
+
+@Test func lanczosMinificationRejectsNyquistStripes() async throws {
+    let context = try Metal4Context()
+    let renderer = try Metal4FXUpscaler(context: context)
+    // 3:2 exposes foldover; exact 2:1 would cancel alternating stripes
+    // even with the old six taps because all sample centers are half-pixels.
+    let row: [UInt32] = (0..<3840).map { $0.isMultiple(of: 2) ? 0xff000000 : 0xffffffff }
+    let input = try repeatedRowFrame(context, row: row, height: 2160)
+    let result = try await renderer.renderOffscreen(input, width: 2560, height: 1440,
+                                                    colorSettings: .init(scalerMode: .lanczos3AR))
+    #expect(result.measurement.scalerPath == "Lanczos3-AR(3840x2160->2560x1440)+Minify")
+    let xs = Array(1024..<1280)
+    let pixels = try await sample(result.frame, xs: xs, context: context)
+    var fixedPower = 0.0, filteredPower = 0.0
+    for (x, pixel) in zip(xs, pixels) {
+        let sx = (Double(x) + 0.5) * 1.5 - 0.5
+        let fixed = lanczosReference(sx, ratio: 1) { Double(row[$0] & 255) }
+        fixedPower += pow(fixed - 127.5, 2)
+        filteredPower += pow(Double(pixel & 255) - 127.5, 2)
+    }
+    let ratio = sqrt(filteredPower / fixedPower)
+    print(String(format: "Lanczos3-AR 4K→1440p 1px stripes: low-pass / fixed alias RMS %.5f", ratio))
+    #expect(ratio < 0.05)
 }
 
 @Test func lanczosMatchesDoublePrecisionReferenceAcrossTileEdges() async throws {
@@ -831,20 +1199,7 @@ private final class DisplayLinkProbe: NSObject, @preconcurrency CAMetalDisplayLi
         }
     }
     let frame = try CapturedFrame(texture: texture, presentationTimeNs: 0, captureHostTimeNs: 0, frameIndex: 0)
-    func reconstruct(_ position: Double, _ at: (Int) -> Double) -> Double {
-        let i = Int(floor(position)), phase = position - floor(position)
-        func sinc(_ x: Double) -> Double { x == 0 ? 1 : sin(.pi * x) / (.pi * x) }
-        var sum = 0.0, normalization = 0.0
-        for tap in -2...3 {
-            let x = Double(tap) - phase, weight = sinc(x) * sinc(x / 3)
-            sum += weight * at(i + tap)
-            normalization += weight
-        }
-        let envelope = (-1...2).map { at(i + $0) }
-        return min(envelope.max()!, max(envelope.min()!, sum / normalization))
-    }
-
-    for (width,height) in [(43,35), (11,7)] {
+    for (width,height) in [(43,35), (11,7), (15,31), (39,9), (5,4)] {
         let output = try await renderer.renderOffscreen(frame, width: width, height: height,
                                                         colorSettings: .init(scalerMode: .lanczos3AR))
         for y in Set([0, height/3, height/2, height-1]) {
@@ -853,8 +1208,8 @@ private final class DisplayLinkProbe: NSObject, @preconcurrency CAMetalDisplayLi
             for (x,pixel) in pixels.enumerated() {
                 let sx = (Double(x) + 0.5) * Double(w)/Double(width) - 0.5
                 for shift in [0, 8, 16] {
-                    let reference = reconstruct(sy) { j in
-                        reconstruct(sx) { i in Double(input(i,j) >> shift & 255) }
+                    let reference = lanczosReference(sy, ratio: Double(h)/Double(height)) { j in
+                        lanczosReference(sx, ratio: Double(w)/Double(width)) { i in Double(input(i,j) >> shift & 255) }
                     }
                     #expect(abs(Double(pixel >> shift & 255) - reference) < 1.1)
                 }
@@ -903,7 +1258,9 @@ private final class DisplayLinkProbe: NSObject, @preconcurrency CAMetalDisplayLi
     layer.device = context.device
     layer.framebufferOnly = false
     layer.drawableSize = CGSize(width: 96, height: 64)
-    let pacer = DisplayLinkPacer(layer: layer, renderer: renderer, rate: .hz120)
+    // Keep the pair fresh even if the first real drawable is delayed by parallel GPU tests.
+    var now = 1.0
+    let pacer = DisplayLinkPacer(layer: layer, renderer: renderer, rate: .hz120, queueClock: { now })
     defer { pacer.stop() }
     pacer.compositeOptions = { .init(color: .init(scalerMode: .lanczos3AR)) }
     let frame = try splitFrame(context, width: 48, height: 32)
@@ -915,7 +1272,7 @@ private final class DisplayLinkProbe: NSObject, @preconcurrency CAMetalDisplayLi
     var results = [PipelineTelemetrySnapshot]()
     var failure: (any Error)?
     pacer.didFail = { failure = $0 }
-    pacer.didRender = { results.append($0) }
+    pacer.didRender = { results.append($0); now += 0.008 }
     try pacer.enqueue(frame, midpoint: frame, telemetry: snapshot)
     pacer.setVisible(false)
     #expect(pacer.counters.pendingDiscarded == 0)
@@ -926,15 +1283,31 @@ private final class DisplayLinkProbe: NSObject, @preconcurrency CAMetalDisplayLi
     pacer.setRate(.hz120)
     #expect(pacer.counters.deferredSubmissions == 0)
     try pacer.enqueue(frame, midpoint: frame, telemetry: snapshot)
+    now += 0.004
     let deadline = ContinuousClock.now + .seconds(4)
     while results.count < 2 && failure == nil && ContinuousClock.now < deadline {
         try await Task.sleep(for: .milliseconds(10))
     }
     if let failure { throw failure }
     #expect(results.count == 2)
-    #expect(results.map(\.queueDepth) == [2, 1])
+    #expect(abs(pacer.latestQueueAgeMs - 12) < 0.001 && pacer.counters.expiredFrames == 0)
+    // Telemetry observes the queue after the completed render releases its slot.
+    #expect(results.map(\.queueDepth) == [1, 0])
     #expect(results.allSatisfy { $0.droppedFrames >= 7 && $0.scalerPath == "Lanczos3-AR(48x32->96x64)" })
     #expect(pacer.counters.pendingDiscarded == 0)
+
+    try pacer.enqueue(frame, generated: [frame, frame, frame], telemetry: snapshot)
+    now += 0.080
+    let recoveryDeadline = ContinuousClock.now + .seconds(4)
+    while results.count < 3 && failure == nil && ContinuousClock.now < recoveryDeadline {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    if let failure { throw failure }
+    #expect(results.count == 3 && results.last?.queueDepth == 0)
+    #expect(pacer.counters.expiredFrames == 3 && pacer.counters.pendingDiscarded == 0)
+    #expect(pacer.droppedFrames == 3 + pacer.counters.notPresented)
+    #expect((results.last?.droppedFrames ?? 0) >= 10)
+    #expect(abs(pacer.latestQueueAgeMs - 80) < 0.001)
 }
 
 @Test func groupAtomicPacingHandles3xAnd4xWithoutHalfGroupTearing() {
@@ -994,6 +1367,42 @@ private final class DisplayLinkProbe: NSObject, @preconcurrency CAMetalDisplayLi
     #expect(MetalViewport.viewRect(from: mask, in: bounds) == input)
     let clipped = MetalViewport.normalizedRect(from: CGRect(x: -80, y: 162, width: 200, height: 100), in: bounds)
     #expect(clipped == .init(x: 0, y: 0, width: 0.25, height: 0.25))
+}
+
+@MainActor @Test func confirmedDrawableFreezesSnapshotAndReportsOnlyOriginalLatency() async throws {
+    let context = try Metal4Context()
+    let presenter = try Metal4DisplayPresenter(context: context, showsWindow: false)
+    defer { presenter.close() }
+    let source = try splitFrame(context, width: 96, height: 64, left: 0xffffffff, right: 0xff000000)
+    let frame = try CapturedFrame(texture: source.textures[0], presentationTimeNs: 0,
+                                  captureHostTimeNs: 10_000_000_000, frameIndex: 1)
+    presenter.colorSettings = .init(colorSpace: .displayP3)
+    let state = SnapshotState(frame: frame, reference: source, options: presenter.pacer.compositeOptions(),
+                              width: 96, height: 64)
+    var ages = [Double]()
+    presenter.onConfirmedPresentationLatency = { ages.append($0) }
+    // Drive the actual presentation callback without relying on WindowServer visibility.
+    presenter.pacer.didPresent(state, isGenerated: false, at: 0)
+    presenter.pacer.didPresent(state, isGenerated: false, at: 9)
+    presenter.pacer.didPresent(state, isGenerated: true, at: 10.010)
+    #expect(ages.isEmpty && presenter.latestConfirmedPresentationLatencyMs == nil)
+    presenter.pacer.didPresent(state, isGenerated: false, at: 10.025)
+    presenter.pacer.didPresent(state, isGenerated: false, at: 10.020)
+    presenter.pacer.didPresent(state, isGenerated: false, at: 15)
+    #expect(ages.count == 1 && abs(ages[0] - 25) < 0.001)
+    #expect(presenter.latestConfirmedPresentationLatencyMs == ages.first)
+    #expect(presenter.pacingCounters.notPresented == 1)
+
+    presenter.colorSettings = .init(edr: .init(isEnabled: true, maxHeadroomOverride: 2))
+    presenter.window.setContentSize(CGSize(width: 640, height: 360))
+    let url = URL(filePath: "/tmp/vaelis-confirmed-\(UUID().uuidString).png")
+    defer { try? FileManager.default.removeItem(at: url) }
+    // Concurrent requests must take turns on the device's single offscreen GPU slot.
+    async let first = presenter.captureSnapshot(to: url)
+    async let second = presenter.captureSnapshot(to: url)
+    let (result, repeatResult) = try await (first, second)
+    #expect(!result.isHDRPQ && !repeatResult.isHDRPQ && presenter.pacer.snapshotState?.reference === source)
+    try await verifySnapshot(result, expected: CGSize(width: 96, height: 64), hdr: false)
 }
 
 @MainActor @Test func displaySnapshotWritesValidSDRAndHDRPQPNGs() async throws {

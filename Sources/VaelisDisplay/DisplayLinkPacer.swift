@@ -5,16 +5,32 @@ import VaelisCore
 public enum DisplayRate: Int, Sendable {
     case hz60 = 60
     case hz120 = 120
+
+    var framePeriod: CFTimeInterval { 1.0 / Double(rawValue) }
+
+    /// Excess wait budget beyond a slot's scheduled in-group playout offset.
+    /// Sized above a healthy two-group jitter cushion (including 4x @ 120 Hz)
+    /// so steady-state buffering never self-evicts, while real VSync stalls recover.
+    var maxStaleAge: CFTimeInterval { self == .hz120 ? 0.050 : 0.085 }
 }
 
 /// Each entry knows how much of its group remains, including itself.
 struct PresentationSlots<Element> {
-    private var pending: [(frame: Element, remaining: Int)] = []
+    private struct Entry {
+        let frame: Element
+        let remaining: Int
+        let enqueuedAt: CFTimeInterval
+        let slotIndex: Int
+    }
+
+    private var pending: [Entry] = []
     private(set) var inFlight = false
     private(set) var droppedFrames: UInt64 = 0
+    private(set) var expiredFrames: UInt64 = 0
     var depth: Int { pending.count + (inFlight ? 1 : 0) }
 
-    mutating func enqueueGroup(generated: [Element], original: Element) {
+    mutating func enqueueGroup(generated: [Element], original: Element,
+                               enqueuedAt: CFTimeInterval = CACurrentMediaTime()) {
         let count = generated.count + 1
         guard count <= 4 else {
             droppedFrames += UInt64(count)
@@ -27,17 +43,38 @@ struct PresentationSlots<Element> {
             droppedFrames += UInt64(remaining)
         }
         for (index, frame) in generated.enumerated() {
-            pending.append((frame, count - index))
+            pending.append(Entry(frame: frame, remaining: count - index, enqueuedAt: enqueuedAt, slotIndex: index))
         }
-        pending.append((original, 1))
+        pending.append(Entry(frame: original, remaining: 1, enqueuedAt: enqueuedAt, slotIndex: generated.count))
     }
 
-    mutating func enqueue(_ item: Element) {
-        enqueueGroup(generated: [], original: item)
+    @discardableResult
+    mutating func expireStale(now: CFTimeInterval, maxAge: CFTimeInterval,
+                              framePeriod: CFTimeInterval = 0) -> UInt64 {
+        func isStale(_ entry: Entry) -> Bool {
+            (now - entry.enqueuedAt) - Double(entry.slotIndex) * framePeriod > maxAge
+        }
+        guard pending.count > 1, isStale(pending[0]) else { return 0 }
+        let before = pending.count
+        // A group shares one enqueue time and ends with its original (remaining == 1).
+        // Because slotIndex increases across a group, excess age is monotonically
+        // non-increasing within each group; trimming stale generated slots only ever
+        // removes a group prefix, preserving exact `remaining` counts for survivors.
+        pending.removeAll { $0.remaining > 1 && isStale($0) }
+        while pending.count > 1 && isStale(pending[0]) {
+            pending.removeFirst()
+        }
+        let expired = UInt64(before - pending.count)
+        expiredFrames += expired
+        return expired
     }
 
-    mutating func enqueuePair(midpoint: Element, original: Element) {
-        enqueueGroup(generated: [midpoint], original: original)
+    mutating func enqueue(_ item: Element, enqueuedAt: CFTimeInterval = CACurrentMediaTime()) {
+        enqueueGroup(generated: [], original: item, enqueuedAt: enqueuedAt)
+    }
+
+    mutating func enqueuePair(midpoint: Element, original: Element, enqueuedAt: CFTimeInterval = CACurrentMediaTime()) {
+        enqueueGroup(generated: [midpoint], original: original, enqueuedAt: enqueuedAt)
     }
 
     mutating func begin() -> Element? {
@@ -60,6 +97,15 @@ public struct DisplayPacingCounters: Sendable {
     public let notPresented: UInt64
     /// Legacy telemetry field. All submissions now commit in a fresh display-link callback.
     public let deferredSubmissions: UInt64
+    /// Slots shed for age before submission, separate from capacity evictions.
+    public let expiredFrames: UInt64
+
+    public init(pendingDiscarded: UInt64, notPresented: UInt64, deferredSubmissions: UInt64, expiredFrames: UInt64 = 0) {
+        self.pendingDiscarded = pendingDiscarded
+        self.notPresented = notPresented
+        self.deferredSubmissions = deferredSubmissions
+        self.expiredFrames = expiredFrames
+    }
 }
 
 @MainActor
@@ -69,15 +115,28 @@ final class DisplayLinkPacer: NSObject, @preconcurrency CAMetalDisplayLinkDelega
         let original: CapturedFrame
         let telemetry: PipelineTelemetrySnapshot
         let enqueuedAt: CFTimeInterval
+        let isGenerated: Bool
     }
     private let link: CAMetalDisplayLink
     private let layer: CAMetalLayer
     private let renderer: DisplayRenderSlot
+    private let queueClock: () -> CFTimeInterval
     private var slots = PresentationSlots<Sample>()
     private var currentRate: DisplayRate
     private var mode: DisplayPacingMode = .fixed
     private var lastPresentedAt: CFTimeInterval?
-    private(set) var snapshotFrames: (frame: CapturedFrame, reference: CapturedFrame)?
+    private var confirmedSnapshot: SnapshotState?
+    private var unpresentedFrames: (frame: CapturedFrame, reference: CapturedFrame)?
+    var snapshotState: SnapshotState? {
+        if let confirmedSnapshot { return confirmedSnapshot }
+        guard let frames = unpresentedFrames else { return nil }
+        let size = layer.drawableSize
+        return SnapshotState(frame: frames.frame, reference: frames.reference, options: compositeOptions(),
+                             width: Int(size.width), height: Int(size.height))
+    }
+    private(set) var latestConfirmedPresentationLatencyMs: Double?
+    private(set) var latestQueueAgeMs = 0.0
+    var onConfirmedPresentationLatency: ((Double) -> Void)?
     private var visible = true
     private var epoch: UInt64 = 0
     private var stopped = false
@@ -90,14 +149,16 @@ final class DisplayLinkPacer: NSObject, @preconcurrency CAMetalDisplayLinkDelega
     var compositeOptions: () -> CompositeOptions = { .init() }
     var didRender: ((PipelineTelemetrySnapshot) -> Void)?
     var didFail: ((any Error) -> Void)?
-    var droppedFrames: UInt64 { slots.droppedFrames + skippedDrawables }
+    var droppedFrames: UInt64 { slots.droppedFrames + slots.expiredFrames + skippedDrawables }
 
     var counters: DisplayPacingCounters {
         .init(pendingDiscarded: slots.droppedFrames, notPresented: skippedDrawables,
-              deferredSubmissions: 0)
+              deferredSubmissions: 0, expiredFrames: slots.expiredFrames)
     }
 
-    init(layer: CAMetalLayer, renderer: DisplayRenderSlot, rate: DisplayRate) {
+    init(layer: CAMetalLayer, renderer: DisplayRenderSlot, rate: DisplayRate,
+         queueClock: @escaping () -> CFTimeInterval = CACurrentMediaTime) {
+        self.queueClock = queueClock
         self.layer = layer
         self.renderer = renderer
         self.currentRate = rate
@@ -146,18 +207,21 @@ final class DisplayLinkPacer: NSObject, @preconcurrency CAMetalDisplayLinkDelega
         let original = generated.isEmpty ? reference : frame
         // A hidden window (or one awaiting its first VSync) has no presented
         // drawable yet. Once onscreen, capture the actual slot, including a generated midpoint.
-        if lastPresentedAt == nil { snapshotFrames = (frame, original) }
+        if lastPresentedAt == nil { unpresentedFrames = (frame, original) }
         guard visible else { return }
-        let now = CACurrentMediaTime()
-        let samples = generated.map { Sample(frame: $0, original: reference, telemetry: telemetry, enqueuedAt: now) }
-        slots.enqueueGroup(generated: samples, original: Sample(frame: frame, original: original,
-                                                               telemetry: telemetry, enqueuedAt: now))
+        let now = queueClock()
+        let samples = generated.map {
+            Sample(frame: $0, original: reference, telemetry: telemetry, enqueuedAt: now, isGenerated: true)
+        }
+        let source = Sample(frame: frame, original: original, telemetry: telemetry, enqueuedAt: now, isGenerated: false)
+        slots.enqueueGroup(generated: samples, original: source, enqueuedAt: now)
     }
 
     func stop() {
         guard !stopped else { return }
         stopped = true
-        snapshotFrames = nil
+        confirmedSnapshot = nil
+        unpresentedFrames = nil
         link.invalidate()
         slots.discardPending()
     }
@@ -172,6 +236,12 @@ final class DisplayLinkPacer: NSObject, @preconcurrency CAMetalDisplayLinkDelega
     }
 
     private func resetInterval() {
+        if let confirmedSnapshot {
+            unpresentedFrames = (confirmedSnapshot.frame, confirmedSnapshot.reference)
+            self.confirmedSnapshot = nil
+        }
+        latestConfirmedPresentationLatencyMs = nil
+        latestQueueAgeMs = 0
         lastPresentedAt = nil
         epoch &+= 1
         intervalStart = nil
@@ -184,21 +254,21 @@ final class DisplayLinkPacer: NSObject, @preconcurrency CAMetalDisplayLinkDelega
         let drawable = update.drawable
         let options = compositeOptions()
         let size = layer.drawableSize
+        let width = drawable.texture.width, height = drawable.texture.height
         guard drawable.texture.pixelFormat == options.color.pixelFormat,
-              drawable.texture.width == Int(size.width), drawable.texture.height == Int(size.height),
-              let sample = slots.begin() else { return }
+              width == Int(size.width), height == Int(size.height) else { return }
+        let now = queueClock()
+        slots.expireStale(now: now, maxAge: currentRate.maxStaleAge, framePeriod: currentRate.framePeriod)
+        guard let sample = slots.begin() else { return }
+        latestQueueAgeMs = (now - sample.enqueuedAt) * 1000
+        let snapshot = SnapshotState(frame: sample.frame, reference: sample.original, options: options,
+                                     width: width, height: height)
         let submissionEpoch = epoch
-        drawable.addPresentedHandler { [weak self] presented in
+        drawable.addPresentedHandler { [weak self, isGenerated = sample.isGenerated] presented in
             let time = presented.presentedTime
             Task { @MainActor in
                 guard let self, !self.stopped, submissionEpoch == self.epoch else { return }
-                if time <= 0 {
-                    self.skippedDrawables += 1
-                } else if time > (self.lastPresentedAt ?? 0) {
-                    self.lastPresentedAt = time
-                    self.snapshotFrames = (sample.frame, sample.original)
-                    self.recordPresentation(time)
-                }
+                self.didPresent(snapshot, isGenerated: isGenerated, at: time)
             }
         }
         let slot = DrawableSlot(drawable: drawable, residency: layer.residencySet)
@@ -206,7 +276,8 @@ final class DisplayLinkPacer: NSObject, @preconcurrency CAMetalDisplayLinkDelega
             try renderer.submit(sample.frame, originalReference: sample.original, options: options,
                                 output: drawable.texture, slot: slot) { result in
                 Task { @MainActor in
-                    defer { self.slots.finish() }
+                    // Retire even stale submissions before telemetry or failure callbacks.
+                    self.slots.finish()
                     do {
                         let measured = try result.get()
                         guard !self.stopped, submissionEpoch == self.epoch else { return }
@@ -222,6 +293,22 @@ final class DisplayLinkPacer: NSObject, @preconcurrency CAMetalDisplayLinkDelega
         }
     }
 
+    func didPresent(_ snapshot: SnapshotState, isGenerated: Bool, at time: CFTimeInterval) {
+        guard time > 0 else { skippedDrawables += 1; return }
+        guard time > (lastPresentedAt ?? 0) else { return }
+        lastPresentedAt = time
+        confirmedSnapshot = snapshot
+        unpresentedFrames = nil
+        recordPresentation(time)
+
+        let capture = snapshot.frame.captureHostTimeNs
+        guard !isGenerated, capture > 1_000_000_000 else { return }
+        let ageMs = (time - Double(capture) / 1e9) * 1000
+        guard (0.0..<5_000.0).contains(ageMs) else { return }
+        latestConfirmedPresentationLatencyMs = ageMs
+        onConfirmedPresentationLatency?(ageMs)
+    }
+
     private func fail(_ error: any Error) {
         failure = error
         stop()
@@ -233,7 +320,7 @@ final class DisplayLinkPacer: NSObject, @preconcurrency CAMetalDisplayLinkDelega
         let t = sample.telemetry
         let timings = FrameTimings(flowMs: t.timings.flowMs, warpMs: t.timings.warpMs,
                                    metalFXMs: measured.metalFXMs,
-                                   totalMs: t.timings.totalMs + (CACurrentMediaTime() - sample.enqueuedAt) * 1000)
+                                   totalMs: t.timings.totalMs + (queueClock() - sample.enqueuedAt) * 1000)
         didRender?(PipelineTelemetrySnapshot(
             captureFPS: t.captureFPS, detectedCadence: t.detectedCadence, presentationFPS: presentationFPS,
             timings: timings, droppedFrames: t.droppedFrames + droppedFrames,

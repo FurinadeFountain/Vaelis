@@ -124,6 +124,90 @@ import VaelisCore
         #expect(try await ring.ingest(raw) != nil)
     }
 
+    @Test(arguments: [false, true])
+    func fusedIngestMatchesStandaloneDifference(packed: Bool) async throws {
+        let context = try Metal4Context()
+        let ring = try UVCIngestRing(context: context, width: 64, height: 8, count: 2,
+                                     outputFormat: packed ? .rgba16Float : .bgra8Unorm)
+        let fused = try GPUCadenceDetector(context: context)
+        let standalone = try GPUCadenceDetector(context: context)
+        var previous: CapturedFrame?
+        // Uniform fields give identical SIMD-group subtotals, so atomic add
+        // order cannot change the reference MAD even by a single bit.
+        for (i, code) in [48, 48, 56, 56, 64, 72, 80, 144, 144, 152].enumerated() {
+            let raw = try yuvFrame(context: context, packed: packed, y0: UInt8(code), y1: UInt8(code),
+                                   index: UInt64(i), range: packed ? .fullRange : .videoRange)
+            let current = try #require(await ring.ingest(raw))
+            let actual = try await fused.evaluate(previous: previous, current: current)
+            // The first detector consumes the entry; the second dispatches the
+            // same kernel on exactly the same two private textures.
+            let reference = try await standalone.evaluate(previous: previous, current: current)
+            #expect(await fused.cacheHits == UInt64(i))
+            #expect(await standalone.cacheHits == 0)
+            #expect(actual.lumaMeanAbsDiff == reference.lumaMeanAbsDiff)
+            #expect(actual.isDuplicateOfPrevious == reference.isDuplicateOfPrevious)
+            #expect(actual.isSceneCut == reference.isSceneCut)
+            #expect(actual.isSceneCut == (i == 7))
+            #expect(actual.mode == reference.mode && actual.shouldInterpolate == reference.shouldInterpolate)
+            previous = current
+        }
+    }
+
+    @Test func evictedDifferenceRecomputesWithoutConsumingAnotherPair() async throws {
+        let context = try Metal4Context()
+        let ring = try UVCIngestRing(context: context, width: 64, height: 8, count: 10)
+        let detector = try GPUCadenceDetector(context: context)
+        var frames = [CapturedFrame]()
+        // Nine reductions overflow the eight-entry handoff. Only the oldest
+        // pair is a cut; the entry replacing it is a duplicate.
+        for i in 0..<10 {
+            let code: UInt8 = i == 0 ? 48 : 200
+            let raw = try yuvFrame(context: context, packed: false, y0: code, y1: code, index: UInt64(i))
+            frames.append(try #require(await ring.ingest(raw)))
+        }
+        _ = try await detector.evaluate(previous: nil, current: frames[0])
+        let oldest = try await detector.evaluate(previous: frames[0], current: frames[1])
+        #expect(await detector.cacheHits == 0)
+        #expect(oldest.isSceneCut && oldest.lumaMeanAbsDiff > 0.6)
+        _ = try await detector.evaluate(previous: nil, current: frames[8])
+        let newest = try await detector.evaluate(previous: frames[8], current: frames[9])
+        #expect(await detector.cacheHits == 1)
+        #expect(newest.isDuplicateOfPrevious && newest.lumaMeanAbsDiff == 0)
+    }
+
+    @Test func staleReductionCannotPinOrMatchRecycledLease() async throws {
+        let context = try Metal4Context()
+        let ring = try UVCIngestRing(context: context, width: 64, height: 8, count: 2)
+        let detector = try GPUCadenceDetector(context: context)
+        let raw = try yuvFrame(context: context, packed: false, y0: 48, y1: 48)
+        var first = try await ring.ingest(raw)
+        weak var weakSecond: CapturedFrame?
+        let recycledID: ObjectIdentifier
+        do {
+            let duplicate = try yuvFrame(context: context, packed: false, y0: 48, y1: 48, index: 1)
+            let second = try #require(await ring.ingest(duplicate))
+            weakSecond = second
+            recycledID = ObjectIdentifier(second.textures[0])
+        }
+        // Leave the fused duplicate unconsumed. Reuse the exact texture,
+        // index and PTS with new content but no live predecessor to fuse.
+        #expect(weakSecond == nil)
+        let changed = try yuvFrame(context: context, packed: false, y0: 200, y1: 200, index: 1)
+        let replacement = try #require(await ring.ingest(changed))
+        #expect(ObjectIdentifier(replacement.textures[0]) == recycledID)
+        _ = try await detector.evaluate(previous: nil, current: #require(first))
+        let fresh = try await detector.evaluate(previous: first, current: replacement)
+        #expect(await detector.cacheHits == 0)
+        #expect(fresh.isSceneCut && fresh.lumaMeanAbsDiff > 0.6 && !fresh.isDuplicateOfPrevious)
+        first = nil
+        // The other slot must also be reclaimable with replacement still held.
+        let afterGap = try yuvFrame(context: context, packed: false, y0: 208, y1: 208, index: 3)
+        let skipped = try #require(await ring.ingest(afterGap))
+        let gap = try await detector.evaluate(previous: replacement, current: skipped)
+        #expect(gap.lumaMeanAbsDiff == 0 && !gap.shouldInterpolate && !gap.isDuplicateOfPrevious)
+        #expect(await detector.cacheHits == 0)
+    }
+
     @Test func mjpegRestorationAttenuatesDCTSeamInFP16() async throws {
         let context = try Metal4Context()
         let converter = try YCbCrConverter(context: context)
