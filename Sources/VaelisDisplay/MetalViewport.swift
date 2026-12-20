@@ -69,6 +69,12 @@ final class MetalViewport: NSView {
             window?.invalidateCursorRects(for: self)
         }
     }
+    var aspectRatio: CGSize? {
+        didSet { if aspectRatio != oldValue { updateSurface() } }
+    }
+    var scaleMode: DisplayScaleMode = .fit {
+        didSet { if scaleMode != oldValue { updateSurface() } }
+    }
     private let pill = NSVisualEffectView()
     private var buttonCommands: [NSButton: DisplayCommand] = [:]
     private var badges: [NSTextField] = []
@@ -78,9 +84,12 @@ final class MetalViewport: NSView {
     private var draggingDivider = false
     private var controlsShown = false
 
-    init(size: CGSize, context: Metal4Context) {
+    init(size: CGSize, context: Metal4Context, aspectRatio: CGSize? = nil) {
+        self.aspectRatio = aspectRatio
         super.init(frame: CGRect(origin: .zero, size: size))
         wantsLayer = true
+        layer?.backgroundColor = NSColor.black.cgColor
+        layer?.masksToBounds = true
         metal.device = context.device
         metal.pixelFormat = .bgra8Unorm
         metal.framebufferOnly = false
@@ -114,11 +123,14 @@ final class MetalViewport: NSView {
         hudGraph.translatesAutoresizingMaskIntoConstraints = false
         plate.translatesAutoresizingMaskIntoConstraints = false
         plate.addSubview(hudStack)
+        let preferredPlateWidth = plate.widthAnchor.constraint(greaterThanOrEqualToConstant: 388)
+        preferredPlateWidth.priority = .defaultLow
         NSLayoutConstraint.activate([
             plate.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
             plate.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 14),
             plate.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 14),
-            plate.widthAnchor.constraint(greaterThanOrEqualToConstant: 388),
+            plate.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -28),
+            preferredPlateWidth,
             hudStack.leadingAnchor.constraint(equalTo: plate.leadingAnchor, constant: 12),
             hudStack.trailingAnchor.constraint(equalTo: plate.trailingAnchor, constant: -12),
             hudStack.topAnchor.constraint(equalTo: plate.topAnchor, constant: 10),
@@ -132,7 +144,6 @@ final class MetalViewport: NSView {
         maskOverlay.wantsLayer = true
         maskOverlay.layer?.zPosition = 4
         maskOverlay.frame = bounds
-        maskOverlay.autoresizingMask = [.width, .height]
         maskOverlay.commit = { [weak self] updated in
             self?.hudMaskRects = updated
             self?.onHUDMasksChanged?(updated)
@@ -180,14 +191,20 @@ final class MetalViewport: NSView {
         if !event.isARepeat || action == .moveDividerLeft || action == .moveDividerRight { command?(action) }
     }
 
-    func configure(color: DisplayColorSettings) {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        metal.pixelFormat = color.pixelFormat
-        metal.wantsExtendedDynamicRangeContent = color.edr.isEnabled
-        metal.colorspace = CGColorSpace(name: color.edr.isEnabled ? CGColorSpace.extendedLinearDisplayP3 : color.colorSpace.cgName)
-        CATransaction.commit()
-        setControl(.toggleEDR, active: color.edr.isEnabled)
+    func configure(color: DisplayColorSettings, requestedEDR: Bool? = nil) {
+        let targetFormat = color.pixelFormat
+        let targetEDR = color.edr.isEnabled
+        let targetSpace = CGColorSpace(name: targetEDR ? CGColorSpace.extendedLinearDisplayP3 : color.colorSpace.cgName)
+        if metal.pixelFormat != targetFormat || metal.wantsExtendedDynamicRangeContent != targetEDR ||
+           metal.colorspace?.name != targetSpace?.name {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            metal.pixelFormat = targetFormat
+            metal.wantsExtendedDynamicRangeContent = targetEDR
+            metal.colorspace = targetSpace
+            CATransaction.commit()
+        }
+        setControl(.toggleEDR, active: requestedEDR ?? targetEDR)
     }
 
     func setCalibrationBanner(visible: Bool) {
@@ -427,11 +444,14 @@ final class MetalViewport: NSView {
         tracking = area
     }
 
-    private var dividerX: CGFloat { bounds.width * CGFloat(split.dividerPosition) }
+    private var contentFrame: CGRect {
+        metal.frame.isEmpty ? bounds : metal.frame
+    }
+    private var dividerX: CGFloat { contentFrame.minX + contentFrame.width * CGFloat(split.dividerPosition) }
     override func resetCursorRects() {
         super.resetCursorRects()
         if split.isEnabled && !isEditingHUDMasks {
-            addCursorRect(CGRect(x: dividerX - 8, y: 0, width: 16, height: bounds.height), cursor: .resizeLeftRight)
+            addCursorRect(CGRect(x: dividerX - 8, y: contentFrame.minY, width: 16, height: contentFrame.height), cursor: .resizeLeftRight)
         }
     }
     override var mouseDownCanMoveWindow: Bool { false }
@@ -446,8 +466,9 @@ final class MetalViewport: NSView {
         }
     }
     override func mouseDragged(with event: NSEvent) {
-        if draggingDivider && bounds.width > 0 {
-            moveDivider?(Float(convert(event.locationInWindow, from: nil).x / bounds.width))
+        let frame = contentFrame
+        if draggingDivider && frame.width > 0 {
+            moveDivider?(Float((convert(event.locationInWindow, from: nil).x - frame.minX) / frame.width))
         }
         touchControls()
     }
@@ -527,16 +548,20 @@ final class MetalViewport: NSView {
     override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); updateSurface() }
     override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); updateSurface() }
 
-    private func updateSurface() {
+    func updateSurface() {
         guard let scale = window?.backingScaleFactor, !bounds.isEmpty else { return }
-        let size = DrawableSizing.pixels(bounds: bounds.size, backingScaleFactor: scale)
-        guard metal.frame != bounds || metal.contentsScale != scale || metal.drawableSize != size else { return }
+        let content = DisplayScreenProfile.fittedContentRect(in: bounds, aspectRatio: aspectRatio, mode: scaleMode)
+        let size = DrawableSizing.pixels(bounds: content.size, backingScaleFactor: scale)
+        guard metal.frame != content || metal.contentsScale != scale || metal.drawableSize != size ||
+              maskOverlay.frame != content else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        metal.frame = bounds
+        metal.frame = content
         metal.contentsScale = scale
         metal.drawableSize = size
+        maskOverlay.frame = content
         CATransaction.commit()
+        window?.invalidateCursorRects(for: self)
     }
 }
 

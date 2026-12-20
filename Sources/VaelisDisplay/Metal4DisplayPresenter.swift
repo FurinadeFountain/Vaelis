@@ -15,15 +15,17 @@ public struct HUDContext: Sendable, Equatable {
     public var transportLabel: String?
     public var hudProtectionLabel: String?
     public var audioLabel: String?
+    public var screenNotice: String?
     public var isRecordingLog: Bool
 
     public init(sourceName: String = "UVC", transportLabel: String? = nil,
                 hudProtectionLabel: String? = nil, audioLabel: String? = nil,
-                isRecordingLog: Bool = false) {
+                screenNotice: String? = nil, isRecordingLog: Bool = false) {
         self.sourceName = sourceName
         self.transportLabel = transportLabel
         self.hudProtectionLabel = hudProtectionLabel
         self.audioLabel = audioLabel
+        self.screenNotice = screenNotice
         self.isRecordingLog = isRecordingLog
     }
 }
@@ -35,39 +37,52 @@ public final class Metal4DisplayPresenter: NSObject, DisplayPresenter, NSWindowD
     private let context: Metal4Context
     let pacer: DisplayLinkPacer
     private let logger = Logger(subsystem: "Vaelis", category: "Display")
+    private let aspectRatio: CGSize?
     private let framePersistenceKey: String?
     private var enteringFullscreen = false
+    private var fittingWindow = false
+    private var screenParamsObserver: NSObjectProtocol?
+    private var appliedPixelFormat: MTLPixelFormat = .bgra8Unorm
+    var screenProfileOverride: DisplayScreenProfile? {
+        didSet { handleScreenEnvironmentChange(fitWindow: false) }
+    }
+    public private(set) var screenProfile = DisplayScreenProfile()
+    public var onScreenProfileChanged: ((DisplayScreenProfile) -> Void)?
     public var onCommand: ((DisplayCommand) -> Void)?
     public var colorSettings = DisplayColorSettings() {
         didSet {
             guard colorSettings != oldValue else { return }
             if colorSettings.pacingMode != oldValue.pacingMode { pacer.setMode(colorSettings.pacingMode) }
-            if colorSettings.pixelFormat != oldValue.pixelFormat || colorSettings.colorSpace != oldValue.colorSpace {
-                viewport.configure(color: colorSettings)
-            }
+            if colorSettings.scaleMode != oldValue.scaleMode { viewport.scaleMode = colorSettings.scaleMode }
+            reconfigureDisplayLayer(notifyTransitionIfFormatChanged: true)
+            if let latestTelemetry, viewport.showsHUD { applyHUDText(latestTelemetry) }
             logger.info("\(self.colorStatus, privacy: .public)")
         }
     }
     public private(set) var splitCompare = SplitCompareState()
-    public var screenDisplayName: String { window.screen?.localizedName ?? "Display" }
-    public var screenActiveEDRHeadroom: Float {
-        Float(window.screen?.maximumExtendedDynamicRangeColorComponentValue ?? 1)
-    }
-    public var screenPotentialEDRHeadroom: Float {
-        Float(window.screen?.maximumPotentialExtendedDynamicRangeColorComponentValue ?? 1)
+    public var screenDisplayName: String { screenProfile.localizedName }
+    public var screenActiveEDRHeadroom: Float { screenProfile.activeEDRHeadroom }
+    public var screenPotentialEDRHeadroom: Float { screenProfile.potentialEDRHeadroom }
+    public var screenMaxFPS: Int { screenProfile.maxFramesPerSecond }
+    public var effectiveEDREnabled: Bool { screenProfile.resolvedEDREnabled(for: colorSettings.edr) }
+    public var isEDRFallbackToSDR: Bool { colorSettings.edr.isEnabled && !effectiveEDREnabled }
+    public var effectiveColorSettings: DisplayColorSettings {
+        colorSettings.resolvedForDisplay(effectiveEDR: effectiveEDREnabled)
     }
     public var activeEDRHeadroom: Float {
-        guard colorSettings.edr.isEnabled else { return 1 }
-        return colorSettings.edr.maxHeadroomOverride ?? max(1, screenActiveEDRHeadroom)
+        screenProfile.resolvedEDRHeadroom(for: colorSettings.edr)
     }
     public var showsCalibrationPattern: Bool = false {
         didSet { viewport.setCalibrationBanner(visible: showsCalibrationPattern) }
     }
     private var colorStatus: String {
-        let space = colorSettings.edr.isEnabled ? "Linear Display P3" : colorSettings.colorSpace.label
-        let mode = colorSettings.edr.isEnabled ? EDRSettings.label : "SDR"
-        return String(format: "%@ | %@ | EDR %.1fx | Split %@", space, mode, activeEDRHeadroom,
-                      splitCompare.isEnabled ? "on" : "off")
+        let space = effectiveEDREnabled ? "Linear Display P3" : colorSettings.colorSpace.label
+        let mode: String
+        if effectiveEDREnabled { mode = EDRSettings.label }
+        else if isEDRFallbackToSDR { mode = "SDR (EDR fallback on \(screenDisplayName))" }
+        else { mode = "SDR" }
+        return String(format: "%@ | %@ | EDR %.1fx | %@ %dHz | Split %@", space, mode, activeEDRHeadroom,
+                      screenDisplayName, screenMaxFPS, splitCompare.isEnabled ? "on" : "off")
     }
     private var lastHUDUpdate = -Double.infinity
     public private(set) var latestTelemetry: PipelineTelemetrySnapshot?
@@ -136,10 +151,11 @@ public final class Metal4DisplayPresenter: NSObject, DisplayPresenter, NSWindowD
             throw VaelisError.invalidFrame("Display aspect ratio must have finite positive dimensions")
         }
         self.context = context
+        self.aspectRatio = aspectRatio
         framePersistenceKey = persistsWindowFrame && showsWindow ? "Vaelis.MainWindowFrame" : nil
         let renderer = try DisplayRenderSlot(context: context)
         _ = NSApplication.shared
-        viewport = MetalViewport(size: contentSize, context: context)
+        viewport = MetalViewport(size: contentSize, context: context, aspectRatio: aspectRatio)
         let nativeWindow = ViewportWindow(contentRect: CGRect(origin: .zero, size: contentSize),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                           backing: .buffered, defer: false)
@@ -152,29 +168,27 @@ public final class Metal4DisplayPresenter: NSObject, DisplayPresenter, NSWindowD
         window.collectionBehavior.insert(.fullScreenPrimary)
         window.backgroundColor = .black
         let canvas = NSView(frame: CGRect(origin: .zero, size: contentSize))
+        canvas.wantsLayer = true
+        canvas.layer?.backgroundColor = NSColor.black.cgColor
         window.contentView = canvas
         canvas.addSubview(viewport)
         viewport.translatesAutoresizingMaskIntoConstraints = false
-        let width = viewport.widthAnchor.constraint(equalTo: canvas.widthAnchor)
-        let height = viewport.heightAnchor.constraint(equalTo: canvas.heightAnchor)
         if let aspectRatio {
             window.contentAspectRatio = aspectRatio
-            viewport.widthAnchor.constraint(equalTo: viewport.heightAnchor,
-                                            multiplier: aspectRatio.width / aspectRatio.height).isActive = true
-            width.priority = .defaultHigh
-            height.priority = .defaultHigh
         }
-        NSLayoutConstraint.activate([width, height, viewport.centerXAnchor.constraint(equalTo: canvas.centerXAnchor),
-                                     viewport.centerYAnchor.constraint(equalTo: canvas.centerYAnchor),
-                                     viewport.widthAnchor.constraint(lessThanOrEqualTo: canvas.widthAnchor),
-                                     viewport.heightAnchor.constraint(lessThanOrEqualTo: canvas.heightAnchor)])
+        NSLayoutConstraint.activate([
+            viewport.leadingAnchor.constraint(equalTo: canvas.leadingAnchor),
+            viewport.trailingAnchor.constraint(equalTo: canvas.trailingAnchor),
+            viewport.topAnchor.constraint(equalTo: canvas.topAnchor),
+            viewport.bottomAnchor.constraint(equalTo: canvas.bottomAnchor),
+        ])
         window.isReleasedWhenClosed = false
         viewport.showsHUD = showsHUD
         pacer = DisplayLinkPacer(layer: viewport.metal, renderer: renderer, rate: rate)
         super.init()
         pacer.compositeOptions = { [weak self] in
             guard let self else { return .init() }
-            return CompositeOptions(color: colorSettings, split: splitCompare,
+            return CompositeOptions(color: effectiveColorSettings, split: splitCompare,
                                     screenHeadroom: activeEDRHeadroom,
                                     calibrationPattern: showsCalibrationPattern)
         }
@@ -195,6 +209,14 @@ public final class Metal4DisplayPresenter: NSObject, DisplayPresenter, NSWindowD
             window.center()
         }
         window.delegate = self
+        screenProfile = captureCurrentScreenProfile()
+        if showsWindow { fitWindowToCurrentScreenIfNeeded() }
+        reconfigureDisplayLayer(notifyTransitionIfFormatChanged: false)
+        screenParamsObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.handleScreenEnvironmentChange(fitWindow: true) }
+        }
         window.makeFirstResponder(viewport)
         if showsWindow {
             window.makeKeyAndOrderFront(nil)
@@ -204,23 +226,130 @@ public final class Metal4DisplayPresenter: NSObject, DisplayPresenter, NSWindowD
         }
     }
 
-    isolated deinit { pacer.stop() }
+    isolated deinit {
+        if let screenParamsObserver { NotificationCenter.default.removeObserver(screenParamsObserver) }
+        pacer.stop()
+    }
 
     public func setRate(_ rate: DisplayRate) { pacer.setRate(rate) }
     public func setStatusOverlay(title: String?, detail: String?) { viewport.setStatus(title: title, detail: detail) }
-    public func close() { window.close() }
+    public func close() {
+        if let screenParamsObserver {
+            NotificationCenter.default.removeObserver(screenParamsObserver)
+            self.screenParamsObserver = nil
+        }
+        window.close()
+    }
     public func windowWillClose(_ notification: Notification) { persistFrame(); pacer.stop() }
     public func windowDidChangeOcclusionState(_ notification: Notification) {
         pacer.setVisible(window.occlusionState.contains(.visible))
     }
     public func windowDidMove(_ notification: Notification) { persistFrame() }
     public func windowDidResize(_ notification: Notification) { persistFrame() }
-    public func windowWillEnterFullScreen(_ notification: Notification) { persistFrame(); enteringFullscreen = true }
-    public func windowDidExitFullScreen(_ notification: Notification) { enteringFullscreen = false; persistFrame() }
-    public func windowDidFailToEnterFullScreen(_ window: NSWindow) { enteringFullscreen = false }
+    public func windowWillEnterFullScreen(_ notification: Notification) {
+        persistFrame()
+        enteringFullscreen = true
+        // Unlock window aspect ratio so non-16:9 displays (iPad 4:3, MacBook 16:10, OpenDisplay)
+        // expand the black canvas edge-to-edge while MetalViewport preserves exact source ratio.
+        window.contentAspectRatio = .zero
+    }
+    public func window(_ window: NSWindow, willUseFullScreenContentSize proposedSize: NSSize) -> NSSize {
+        proposedSize
+    }
+    public func windowDidExitFullScreen(_ notification: Notification) {
+        enteringFullscreen = false
+        if let aspectRatio { window.contentAspectRatio = aspectRatio }
+        fitWindowToCurrentScreenIfNeeded()
+        viewport.updateSurface()
+        persistFrame()
+    }
+    public func windowDidFailToEnterFullScreen(_ window: NSWindow) {
+        enteringFullscreen = false
+        if let aspectRatio { window.contentAspectRatio = aspectRatio }
+    }
+    public func windowDidChangeScreen(_ notification: Notification) {
+        handleScreenEnvironmentChange(fitWindow: true)
+    }
+    public func windowDidChangeScreenProfile(_ notification: Notification) {
+        handleScreenEnvironmentChange(fitWindow: false)
+    }
+    public func windowDidChangeBackingProperties(_ notification: Notification) {
+        viewport.updateSurface()
+        handleScreenEnvironmentChange(fitWindow: false)
+    }
+
+    /// Re-reads the live NSScreen capabilities (headroom, refresh cap, backing scale, display ID)
+    /// and updates the Metal layer whenever effective EDR or screen geometry changes.
+    public func refreshScreenProfile() {
+        handleScreenEnvironmentChange(fitWindow: false)
+    }
+
+    private func captureCurrentScreenProfile() -> DisplayScreenProfile {
+        if let screenProfileOverride { return screenProfileOverride }
+        guard let screen = window.screen else {
+            return DisplayScreenProfile(hasScreen: false)
+        }
+        let number = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
+        return DisplayScreenProfile(
+            displayID: number,
+            localizedName: screen.localizedName,
+            backingScaleFactor: screen.backingScaleFactor,
+            frame: screen.frame,
+            visibleFrame: screen.visibleFrame,
+            potentialEDRHeadroom: Float(screen.maximumPotentialExtendedDynamicRangeColorComponentValue),
+            activeEDRHeadroom: Float(screen.maximumExtendedDynamicRangeColorComponentValue),
+            maxFramesPerSecond: screen.maximumFramesPerSecond,
+            hasScreen: true
+        )
+    }
+
+    private func handleScreenEnvironmentChange(fitWindow: Bool) {
+        let previous = screenProfile
+        let updated = captureCurrentScreenProfile()
+        let screenChanged = updated.displayID != previous.displayID ||
+            updated.backingScaleFactor != previous.backingScaleFactor ||
+            updated.maxFramesPerSecond != previous.maxFramesPerSecond
+        let headroomChanged = abs(updated.activeEDRHeadroom - previous.activeEDRHeadroom) > 0.02 ||
+            abs(updated.potentialEDRHeadroom - previous.potentialEDRHeadroom) > 0.02
+        screenProfile = updated
+        if fitWindow { fitWindowToCurrentScreenIfNeeded() }
+        let formatChanged = reconfigureDisplayLayer(notifyTransitionIfFormatChanged: false)
+        viewport.updateSurface()
+        if screenChanged || formatChanged {
+            pacer.notifyScreenTransition()
+            logger.info("\(self.colorStatus, privacy: .public)")
+        }
+        if screenChanged || headroomChanged || formatChanged {
+            if let latestTelemetry, viewport.showsHUD { applyHUDText(latestTelemetry) }
+            onScreenProfileChanged?(updated)
+        }
+    }
+
+    @discardableResult
+    private func reconfigureDisplayLayer(notifyTransitionIfFormatChanged: Bool) -> Bool {
+        let effective = effectiveColorSettings
+        let formatChanged = effective.pixelFormat != appliedPixelFormat
+        appliedPixelFormat = effective.pixelFormat
+        viewport.configure(color: effective, requestedEDR: colorSettings.edr.isEnabled)
+        if formatChanged && notifyTransitionIfFormatChanged {
+            pacer.notifyScreenTransition()
+        }
+        return formatChanged
+    }
+
+    private func fitWindowToCurrentScreenIfNeeded() {
+        guard !fittingWindow, !enteringFullscreen, !window.styleMask.contains(.fullScreen),
+              screenProfile.hasScreen else { return }
+        guard let fitted = DisplayScreenProfile.fittedWindowFrame(
+            current: window.frame, visibleFrame: screenProfile.visibleFrame, aspectRatio: aspectRatio
+        ) else { return }
+        fittingWindow = true
+        defer { fittingWindow = false }
+        window.setFrame(fitted, display: true)
+    }
 
     private func persistFrame() {
-        guard let framePersistenceKey, !enteringFullscreen, !window.styleMask.contains(.fullScreen) else { return }
+        guard let framePersistenceKey, !fittingWindow, !enteringFullscreen, !window.styleMask.contains(.fullScreen) else { return }
         UserDefaults.standard.set(window.frameDescriptor, forKey: framePersistenceKey)
     }
 
@@ -447,11 +576,14 @@ public final class Metal4DisplayPresenter: NSObject, DisplayPresenter, NSWindowD
             badges.append("\(ver) (\(s.flowScale.label)×)")
         }
         if let hudProt = hudContext.hudProtectionLabel, !hudProt.isEmpty { badges.append(hudProt) }
-        if colorSettings.edr.isEnabled {
+        if effectiveEDREnabled {
             badges.append(String(format: "EDR %.1f×", activeEDRHeadroom))
+        } else if isEDRFallbackToSDR {
+            badges.append(language.text("EDR→SDR (非XDR屏)", "EDR→SDR (SDR screen)"))
         } else {
             badges.append(colorSettings.colorSpace.label)
         }
+        if let screenNotice = hudContext.screenNotice, !screenNotice.isEmpty { badges.append(screenNotice) }
         if splitCompare.isEnabled { badges.append(language.text("分屏", "Split")) }
         if let aud = hudContext.audioLabel, !aud.isEmpty { badges.append(aud) }
         append(language.text("引擎  ", "Mode  "), font: labelFont, color: muted)

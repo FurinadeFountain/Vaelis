@@ -1494,3 +1494,150 @@ private func lanczosReference(_ position: Double, ratio: Double, _ at: (Int) -> 
     try press(53, "\u{1b}")
     #expect(overlay.isHidden && !presenter.isEditingHUDMasks)
 }
+
+@Test func screenProfileEDRFallbackAndPolicies() throws {
+    let xdr = DisplayScreenProfile(displayID: 1, localizedName: "Studio Display XDR",
+                                   potentialEDRHeadroom: 4.0, activeEDRHeadroom: 2.5,
+                                   maxFramesPerSecond: 120, hasScreen: true)
+    let sidecar = DisplayScreenProfile(displayID: 2, localizedName: "Sidecar iPad",
+                                       potentialEDRHeadroom: 1.0, activeEDRHeadroom: 1.0,
+                                       maxFramesPerSecond: 60, hasScreen: true)
+    let headless = DisplayScreenProfile(hasScreen: false)
+
+    var edr = EDRSettings(isEnabled: true, highlightBoost: 2.0, policy: .auto)
+    #expect(xdr.resolvedEDREnabled(for: edr) && xdr.resolvedEDRHeadroom(for: edr) == 2.5)
+    #expect(!sidecar.resolvedEDREnabled(for: edr) && sidecar.resolvedEDRHeadroom(for: edr) == 1.0)
+    #expect(headless.resolvedEDREnabled(for: edr))
+
+    edr.policy = .forceSDR
+    #expect(!xdr.resolvedEDREnabled(for: edr))
+    edr.policy = .forceEDR
+    #expect(sidecar.resolvedEDREnabled(for: edr))
+    edr.policy = .auto
+    edr.maxHeadroomOverride = 1.8
+    #expect(sidecar.resolvedEDREnabled(for: edr) && sidecar.resolvedEDRHeadroom(for: edr) == 1.8)
+
+    // Backwards-compatible decoding when legacy JSON omits `policy` and `scaleMode`.
+    let legacyColor = #"{"colorSpace":"displayP3","edr":{"isEnabled":true,"highlightBoost":2,"kneeStart":0.7}}"#
+    let decoded = try JSONDecoder().decode(DisplayColorSettings.self, from: Data(legacyColor.utf8))
+    #expect(decoded.edr.policy == .auto && decoded.scaleMode == .fit && decoded.colorSpace == .displayP3)
+}
+
+@Test func aspectPreservingContentRectAndWindowFitOnNon16x9Displays() {
+    let aspect = CGSize(width: 16, height: 9)
+    // iPad 4:3 (1024 x 768)
+    let ipad = CGRect(x: 0, y: 0, width: 1024, height: 768)
+    let ipadFit = DisplayScreenProfile.fittedContentRect(in: ipad, aspectRatio: aspect, mode: .fit)
+    #expect(abs(ipadFit.width - 1024) < 0.01 && abs(ipadFit.height - 576) < 0.01 && abs(ipadFit.minY - 96) < 0.01)
+    let ipadFill = DisplayScreenProfile.fittedContentRect(in: ipad, aspectRatio: aspect, mode: .fill)
+    #expect(abs(ipadFill.height - 768) < 0.01 && abs(ipadFill.width - 768 * 16 / 9) < 0.01)
+
+    // Ultrawide 21:9 (2560 x 1080)
+    let wide = CGRect(x: 0, y: 0, width: 2560, height: 1080)
+    let wideFit = DisplayScreenProfile.fittedContentRect(in: wide, aspectRatio: aspect, mode: .fit)
+    #expect(abs(wideFit.width - 1920) < 0.01 && abs(wideFit.height - 1080) < 0.01 && abs(wideFit.minX - 320) < 0.01)
+
+    // Moving a 2560x1440 Studio Display window onto a 1194x804 Sidecar iPad shrinks proportionally.
+    let bigWindow = CGRect(x: 0, y: 0, width: 2560, height: 1440)
+    let ipadVisible = CGRect(x: 2560, y: 0, width: 1194, height: 804)
+    let fitted = DisplayScreenProfile.fittedWindowFrame(current: bigWindow, visibleFrame: ipadVisible, aspectRatio: aspect)
+    #expect(fitted != nil)
+    if let fitted {
+        #expect(fitted.width <= ipadVisible.width && fitted.height <= ipadVisible.height)
+        #expect(abs(fitted.width / fitted.height - 16.0 / 9.0) < 0.02)
+        #expect(fitted.minX >= ipadVisible.minX && fitted.maxX <= ipadVisible.maxX)
+    }
+
+    // A window that already fits with exact 16:9 aspect is left untouched.
+    let smallWindow = CGRect(x: 2600, y: 50, width: 960, height: 540)
+    #expect(DisplayScreenProfile.fittedWindowFrame(current: smallWindow, visibleFrame: ipadVisible, aspectRatio: aspect) == nil)
+}
+
+@MainActor @Test func presenterReconfiguresLayerOnCrossDisplayEDRAndFullscreen() throws {
+    let presenter = try Metal4DisplayPresenter(context: Metal4Context(), showsWindow: false)
+    defer { presenter.close() }
+    let viewport = try #require(presenter.window.contentView?.subviews.compactMap { $0 as? MetalViewport }.first)
+    var profileEvents = [DisplayScreenProfile]()
+    presenter.onScreenProfileChanged = { profileEvents.append($0) }
+
+    presenter.colorSettings = DisplayColorSettings(colorSpace: .rec709, edr: EDRSettings(isEnabled: true))
+    let sidecar = DisplayScreenProfile(displayID: 42, localizedName: "iPad Sidecar",
+                                       backingScaleFactor: 2, frame: CGRect(x: 0, y: 0, width: 1194, height: 834),
+                                       visibleFrame: CGRect(x: 0, y: 0, width: 1194, height: 804),
+                                       potentialEDRHeadroom: 1.0, activeEDRHeadroom: 1.0,
+                                       maxFramesPerSecond: 60, hasScreen: true)
+    presenter.screenProfileOverride = sidecar
+    #expect(presenter.isEDRFallbackToSDR)
+    #expect(!presenter.effectiveEDREnabled)
+    #expect(presenter.screenMaxFPS == 60)
+    #expect(viewport.metal.pixelFormat == .bgra8Unorm)
+    #expect(!viewport.metal.wantsExtendedDynamicRangeContent)
+    #expect(viewport.metal.colorspace?.name == CGColorSpace.itur_709)
+    #expect(profileEvents.last == sidecar)
+
+    let xdr = DisplayScreenProfile(displayID: 1, localizedName: "Studio Display XDR",
+                                   backingScaleFactor: 2, frame: CGRect(x: 0, y: 0, width: 2560, height: 1440),
+                                   visibleFrame: CGRect(x: 0, y: 0, width: 2560, height: 1415),
+                                   potentialEDRHeadroom: 4.0, activeEDRHeadroom: 2.4,
+                                   maxFramesPerSecond: 120, hasScreen: true)
+    presenter.screenProfileOverride = xdr
+    #expect(!presenter.isEDRFallbackToSDR)
+    #expect(presenter.effectiveEDREnabled)
+    #expect(viewport.metal.pixelFormat == .rgba16Float)
+    #expect(viewport.metal.wantsExtendedDynamicRangeContent)
+    #expect(viewport.metal.colorspace?.name == CGColorSpace.extendedLinearDisplayP3)
+
+    // Fullscreen unlocks NSWindow.contentAspectRatio for non-16:9 displays, then restores it on exit.
+    presenter.windowWillEnterFullScreen(Notification(name: NSWindow.willEnterFullScreenNotification))
+    #expect(presenter.window.contentAspectRatio == .zero)
+    presenter.windowDidExitFullScreen(Notification(name: NSWindow.didExitFullScreenNotification))
+    #expect(presenter.window.contentAspectRatio == CGSize(width: 16, height: 9))
+}
+
+@Test func metalFXHeavyDownscaleRoutesToAntiAliasedLanczosMinify() async throws {
+    let context = try Metal4Context()
+    let renderer = try Metal4FXUpscaler(context: context)
+    let frame = try splitFrame(context, width: 1280, height: 720)
+    let output = try await renderer.renderOffscreen(frame, width: 384, height: 216,
+                                                    colorSettings: DisplayColorSettings(scalerMode: .metalFX))
+    #expect(output.measurement.scalerPath == "Lanczos3-AR(1280x720->384x216)+Minify+AutoDownscale")
+    #expect(try await sample(output.frame, xs: [32, 352], context: context) == [0xff00ff00, 0xffff0000])
+}
+
+@MainActor @Test func virtualDisplayZeroPresentedTimeMeasuresFPSWithoutFalseDrops() throws {
+    let context = try Metal4Context()
+    let renderer = try DisplayRenderSlot(context: context)
+    let layer = CAMetalLayer()
+    layer.device = context.device
+    var clock: CFTimeInterval = 100.0
+    let pacer = DisplayLinkPacer(layer: layer, renderer: renderer, rate: .hz60, queueClock: { clock })
+    defer { pacer.stop() }
+    let source = try splitFrame(context, width: 64, height: 36)
+    let frame = try CapturedFrame(texture: source.textures[0], presentationTimeNs: 0,
+                                  captureHostTimeNs: 99_990_000_000, frameIndex: 1)
+    let state = SnapshotState(frame: frame, reference: source, options: .init(), width: 64, height: 36)
+    var latencyCallbacks = 0
+    pacer.onConfirmedPresentationLatency = { _ in latencyCallbacks += 1 }
+
+    // First 3 zero timestamps stay in the probe window (real display transient drop).
+    for _ in 0..<3 {
+        clock += 1.0 / 60.0
+        pacer.didPresent(state, isGenerated: false, at: 0)
+    }
+    #expect(pacer.counters.notPresented == 3)
+
+    // 4th consecutive zero timestamp identifies a virtual display, rolls back probe drops,
+    // and keeps tracking presentation cadence without faking hardware scanout latency.
+    for _ in 0..<35 {
+        clock += 1.0 / 60.0
+        pacer.didPresent(state, isGenerated: false, at: 0)
+    }
+    #expect(pacer.counters.notPresented == 0)
+    #expect(pacer.snapshotState?.reference === source)
+    #expect(pacer.latestConfirmedPresentationLatencyMs == nil && latencyCallbacks == 0)
+
+    // Returning to a physical display with valid scanout timestamps restores hardware latency reporting.
+    pacer.notifyScreenTransition()
+    pacer.didPresent(state, isGenerated: false, at: 100.015)
+    #expect(latencyCallbacks == 1 && pacer.latestConfirmedPresentationLatencyMs != nil)
+}

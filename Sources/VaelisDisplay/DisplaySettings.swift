@@ -23,9 +23,133 @@ public enum DisplayColorSpace: String, CaseIterable, Sendable, Codable {
     }
 }
 
+public enum EDRDisplayPolicy: String, CaseIterable, Sendable, Codable {
+    case auto, forceSDR, forceEDR
+}
+
+public enum DisplayScaleMode: String, CaseIterable, Sendable, Codable {
+    case fit, fill
+}
+
+public struct DisplayScreenProfile: Sendable, Equatable {
+    public let displayID: UInt32
+    public let localizedName: String
+    public let backingScaleFactor: CGFloat
+    public let frame: CGRect
+    public let visibleFrame: CGRect
+    public let potentialEDRHeadroom: Float
+    public let activeEDRHeadroom: Float
+    public let maxFramesPerSecond: Int
+    public let hasScreen: Bool
+
+    public init(displayID: UInt32 = 0, localizedName: String = "Display", backingScaleFactor: CGFloat = 2,
+                frame: CGRect = .zero, visibleFrame: CGRect = .zero,
+                potentialEDRHeadroom: Float = 1, activeEDRHeadroom: Float = 1,
+                maxFramesPerSecond: Int = 120, hasScreen: Bool = false) {
+        self.displayID = displayID
+        self.localizedName = localizedName
+        self.backingScaleFactor = max(1, backingScaleFactor)
+        self.frame = frame
+        self.visibleFrame = visibleFrame
+        self.potentialEDRHeadroom = potentialEDRHeadroom.isFinite ? max(1, potentialEDRHeadroom) : 1
+        self.activeEDRHeadroom = activeEDRHeadroom.isFinite ? max(1, activeEDRHeadroom) : 1
+        self.maxFramesPerSecond = max(24, maxFramesPerSecond)
+        self.hasScreen = hasScreen
+    }
+
+    /// Screens with potential headroom > 1.05 expose true macOS EDR compositing.
+    /// Sidecar extended displays, SDR monitors, and SDR virtual screens report 1.0.
+    public var supportsEDR: Bool { potentialEDRHeadroom > 1.05 }
+
+    public func resolvedEDREnabled(for settings: EDRSettings) -> Bool {
+        guard settings.isEnabled else { return false }
+        switch settings.policy {
+        case .forceSDR: return false
+        case .forceEDR: return true
+        case .auto:
+            if settings.maxHeadroomOverride != nil { return true }
+            // Unknown/headless windows without an attached NSScreen keep requested EDR.
+            return hasScreen ? supportsEDR : true
+        }
+    }
+
+    public func resolvedEDRHeadroom(for settings: EDRSettings) -> Float {
+        guard resolvedEDREnabled(for: settings) else { return 1 }
+        return settings.maxHeadroomOverride ?? max(1, activeEDRHeadroom)
+    }
+
+    /// Computes a centered, aspect-preserving rect inside `container` for `.fit` (letterbox/pillarbox)
+    /// or `.fill` (aspect-preserving edge crop) with zero distortion.
+    public static func fittedContentRect(in container: CGRect, aspectRatio: CGSize?, mode: DisplayScaleMode) -> CGRect {
+        guard !container.isEmpty else { return container }
+        guard let aspectRatio, aspectRatio.width > 0, aspectRatio.height > 0 else { return container }
+        let targetAspect = aspectRatio.width / aspectRatio.height
+        let containerAspect = container.width / container.height
+        if abs(targetAspect - containerAspect) < 0.0005 { return container }
+        let width: CGFloat
+        let height: CGFloat
+        switch mode {
+        case .fit:
+            if containerAspect > targetAspect {
+                height = container.height
+                width = height * targetAspect
+            } else {
+                width = container.width
+                height = width / targetAspect
+            }
+        case .fill:
+            if containerAspect > targetAspect {
+                width = container.width
+                height = width / targetAspect
+            } else {
+                height = container.height
+                width = height * targetAspect
+            }
+        }
+        return CGRect(x: container.midX - width / 2, y: container.midY - height / 2,
+                      width: width, height: height)
+    }
+
+    /// When a windowed frame overflows a smaller target display (e.g. Studio Display -> Sidecar iPad / MacBook),
+    /// computes the largest aspect-preserving frame that fits cleanly inside `visibleFrame`.
+    /// Returns `nil` when `current` already fits within `visibleFrame`.
+    public static func fittedWindowFrame(current: CGRect, visibleFrame: CGRect, aspectRatio: CGSize?,
+                                         minSize: CGSize = CGSize(width: 480, height: 270)) -> CGRect? {
+        guard visibleFrame.width > 100, visibleFrame.height > 100 else { return nil }
+        let overflows = current.width > visibleFrame.width + 1 || current.height > visibleFrame.height + 1
+        let targetAspect: CGFloat? = aspectRatio.flatMap { ($0.width > 0 && $0.height > 0) ? $0.width / $0.height : nil }
+        let ratioBroken: Bool = {
+            guard let targetAspect, current.width > 0, current.height > 0 else { return false }
+            let actual = current.width / current.height
+            return abs(actual - targetAspect) / targetAspect > 0.02
+        }()
+        guard overflows || ratioBroken else { return nil }
+        let maxW = max(min(minSize.width, visibleFrame.width), min(current.width, visibleFrame.width))
+        let maxH = max(min(minSize.height, visibleFrame.height), min(current.height, visibleFrame.height))
+        let width: CGFloat
+        let height: CGFloat
+        if let targetAspect {
+            if maxW / maxH > targetAspect {
+                height = maxH
+                width = (height * targetAspect).rounded()
+            } else {
+                width = maxW
+                height = (width / targetAspect).rounded()
+            }
+        } else {
+            width = maxW.rounded()
+            height = maxH.rounded()
+        }
+        let clampedX = min(max(current.midX - width / 2, visibleFrame.minX), visibleFrame.maxX - width)
+        let clampedY = min(max(current.midY - height / 2, visibleFrame.minY), visibleFrame.maxY - height)
+        return CGRect(x: clampedX.rounded(), y: clampedY.rounded(), width: width, height: height)
+    }
+}
+
 public struct EDRSettings: Sendable, Equatable, Codable {
     public static let label = "EDR Auto-HDR (Inverse Tone Mapping)"
     public var isEnabled: Bool
+    public var policy: EDRDisplayPolicy
     public var highlightBoost: Float { didSet { highlightBoost = Self.boost(highlightBoost) } }
     public var kneeStart: Float { didSet { kneeStart = Self.knee(kneeStart) } }
     public var maxHeadroomOverride: Float? { didSet { maxHeadroomOverride = maxHeadroomOverride.map(Self.headroom) } }
@@ -33,8 +157,10 @@ public struct EDRSettings: Sendable, Equatable, Codable {
     public var gamutVibrance: Float { didSet { gamutVibrance = Self.vibrance(gamutVibrance) } }
 
     public init(isEnabled: Bool = false, highlightBoost: Float = 2.0, kneeStart: Float = 0.70,
-                maxHeadroomOverride: Float? = nil, gamutVibrance: Float = 0.0) {
+                maxHeadroomOverride: Float? = nil, gamutVibrance: Float = 0.0,
+                policy: EDRDisplayPolicy = .auto) {
         self.isEnabled = isEnabled
+        self.policy = policy
         self.highlightBoost = Self.boost(highlightBoost)
         self.kneeStart = Self.knee(kneeStart)
         self.maxHeadroomOverride = maxHeadroomOverride.map(Self.headroom)
@@ -47,7 +173,8 @@ public struct EDRSettings: Sendable, Equatable, Codable {
                   highlightBoost: try values.decode(Float.self, forKey: .highlightBoost),
                   kneeStart: try values.decode(Float.self, forKey: .kneeStart),
                   maxHeadroomOverride: try values.decodeIfPresent(Float.self, forKey: .maxHeadroomOverride),
-                  gamutVibrance: try values.decodeIfPresent(Float.self, forKey: .gamutVibrance) ?? 0.0)
+                  gamutVibrance: try values.decodeIfPresent(Float.self, forKey: .gamutVibrance) ?? 0.0,
+                  policy: try values.decodeIfPresent(EDRDisplayPolicy.self, forKey: .policy) ?? .auto)
     }
 
     func resolvedHeadroom(_ screen: Float) -> Float {
@@ -69,13 +196,16 @@ public struct DisplayColorSettings: Sendable, Equatable, Codable {
     public var edr: EDRSettings
     public var pacingMode: DisplayPacingMode
     public var scalerMode: DisplayScalerMode
+    public var scaleMode: DisplayScaleMode
     /// Adaptive luma-only detail enhancement in Rec.709 code space.
     public var casStrength: Float { didSet { casStrength = Self.cas(casStrength) } }
 
     public init(colorSpace: DisplayColorSpace = .rec709, edr: EDRSettings = .init(), casStrength: Float = 0,
-                scalerMode: DisplayScalerMode = .metalFX, pacingMode: DisplayPacingMode = .fixed) {
+                scalerMode: DisplayScalerMode = .metalFX, pacingMode: DisplayPacingMode = .fixed,
+                scaleMode: DisplayScaleMode = .fit) {
         self.pacingMode = pacingMode
         self.scalerMode = scalerMode
+        self.scaleMode = scaleMode
         self.colorSpace = colorSpace
         self.edr = edr
         self.casStrength = Self.cas(casStrength)
@@ -87,10 +217,17 @@ public struct DisplayColorSettings: Sendable, Equatable, Codable {
                   edr: try values.decodeIfPresent(EDRSettings.self, forKey: .edr) ?? .init(),
                   casStrength: try values.decodeIfPresent(Float.self, forKey: .casStrength) ?? 0,
                   scalerMode: try values.decodeIfPresent(DisplayScalerMode.self, forKey: .scalerMode) ?? .metalFX,
-                  pacingMode: try values.decodeIfPresent(DisplayPacingMode.self, forKey: .pacingMode) ?? .fixed)
+                  pacingMode: try values.decodeIfPresent(DisplayPacingMode.self, forKey: .pacingMode) ?? .fixed,
+                  scaleMode: try values.decodeIfPresent(DisplayScaleMode.self, forKey: .scaleMode) ?? .fit)
     }
 
     private static func cas(_ v: Float) -> Float { v.isFinite ? min(0.6, max(0, v)) : 0 }
+
+    public func resolvedForDisplay(effectiveEDR: Bool) -> DisplayColorSettings {
+        var copy = self
+        copy.edr.isEnabled = effectiveEDR
+        return copy
+    }
 
     var pixelFormat: MTLPixelFormat { edr.isEnabled ? .rgba16Float : .bgra8Unorm }
 }

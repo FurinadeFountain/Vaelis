@@ -141,6 +141,10 @@ final class DisplayLinkPacer: NSObject, @preconcurrency CAMetalDisplayLinkDelega
     private var epoch: UInt64 = 0
     private var stopped = false
     private var failure: (any Error)?
+    private var transitionGraceUntil: CFTimeInterval = -Double.infinity
+    private var consecutiveTransientErrors = 0
+    private var consecutiveZeroPresentTimestamps = 0
+    private var virtualPresentationClockActive = false
     private var intervalStart: CFTimeInterval?
     private var intervalCount = 0
     private var presentationFPS = 0.0
@@ -235,6 +239,22 @@ final class DisplayLinkPacer: NSObject, @preconcurrency CAMetalDisplayLinkDelega
         resetInterval()
     }
 
+    /// Invoked on cross-display moves, backing-scale updates, or layer pixel-format flips.
+    /// Drops stale queued frames and opens a brief recovery window for transient drawable blips
+    /// without discarding the last confirmed onscreen snapshot.
+    func notifyScreenTransition() {
+        guard !stopped else { return }
+        slots.discardPending()
+        epoch &+= 1
+        lastPresentedAt = nil
+        intervalStart = nil
+        intervalCount = 0
+        transitionGraceUntil = queueClock() + 0.75
+        consecutiveTransientErrors = 0
+        consecutiveZeroPresentTimestamps = 0
+        virtualPresentationClockActive = false
+    }
+
     private func resetInterval() {
         if let confirmedSnapshot {
             unpresentedFrames = (confirmedSnapshot.frame, confirmedSnapshot.reference)
@@ -247,6 +267,8 @@ final class DisplayLinkPacer: NSObject, @preconcurrency CAMetalDisplayLinkDelega
         intervalStart = nil
         intervalCount = 0
         presentationFPS = 0
+        consecutiveZeroPresentTimestamps = 0
+        virtualPresentationClockActive = false
     }
 
     func metalDisplayLink(_ link: CAMetalDisplayLink, needsUpdate update: CAMetalDisplayLink.Update) {
@@ -281,29 +303,70 @@ final class DisplayLinkPacer: NSObject, @preconcurrency CAMetalDisplayLinkDelega
                     do {
                         let measured = try result.get()
                         guard !self.stopped, submissionEpoch == self.epoch else { return }
+                        self.consecutiveTransientErrors = 0
                         self.rendered(measured, sample: sample)
                     } catch {
-                        self.fail(error)
+                        self.handleSubmissionError(error, submissionEpoch: submissionEpoch)
                     }
                 }
             }
         } catch {
             slots.finish()
-            fail(error)
+            handleSubmissionError(error, submissionEpoch: submissionEpoch)
         }
     }
 
+    private func handleSubmissionError(_ error: any Error, submissionEpoch: UInt64) {
+        guard !stopped else { return }
+        // Ignore stale errors from a pre-transition submission.
+        if submissionEpoch != epoch { return }
+        if queueClock() <= transitionGraceUntil && consecutiveTransientErrors < 3 {
+            consecutiveTransientErrors += 1
+            skippedDrawables += 1
+            slots.discardPending()
+            resetInterval()
+            return
+        }
+        fail(error)
+    }
+
     func didPresent(_ snapshot: SnapshotState, isGenerated: Bool, at time: CFTimeInterval) {
-        guard time > 0 else { skippedDrawables += 1; return }
-        guard time > (lastPresentedAt ?? 0) else { return }
-        lastPresentedAt = time
+        let effectiveTime: CFTimeInterval
+        let hasHardwareTimestamp: Bool
+        if time > 0 {
+            consecutiveZeroPresentTimestamps = 0
+            virtualPresentationClockActive = false
+            effectiveTime = time
+            hasHardwareTimestamp = true
+        } else if virtualPresentationClockActive {
+            effectiveTime = queueClock()
+            hasHardwareTimestamp = false
+        } else {
+            consecutiveZeroPresentTimestamps += 1
+            if consecutiveZeroPresentTimestamps < 4 {
+                skippedDrawables += 1
+                return
+            }
+            // Virtual displays (e.g. OpenDisplay CGVirtualDisplay) never supply hardware
+            // scanout timestamps (presentedTime == 0 on every callback). Roll back the
+            // probe window's false drops and track presentation FPS via callback time.
+            virtualPresentationClockActive = true
+            let rollback = UInt64(consecutiveZeroPresentTimestamps - 1)
+            skippedDrawables = skippedDrawables >= rollback ? skippedDrawables - rollback : 0
+            lastPresentedAt = nil
+            effectiveTime = queueClock()
+            hasHardwareTimestamp = false
+        }
+        guard effectiveTime > (lastPresentedAt ?? 0) else { return }
+        lastPresentedAt = effectiveTime
         confirmedSnapshot = snapshot
         unpresentedFrames = nil
-        recordPresentation(time)
+        recordPresentation(effectiveTime)
 
+        guard hasHardwareTimestamp else { return }
         let capture = snapshot.frame.captureHostTimeNs
         guard !isGenerated, capture > 1_000_000_000 else { return }
-        let ageMs = (time - Double(capture) / 1e9) * 1000
+        let ageMs = (effectiveTime - Double(capture) / 1e9) * 1000
         guard (0.0..<5_000.0).contains(ageMs) else { return }
         latestConfirmedPresentationLatencyMs = ageMs
         onConfirmedPresentationLatency?(ageMs)

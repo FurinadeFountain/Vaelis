@@ -32,6 +32,7 @@ actor VaelisPipelineRunner {
     private var tail: Task<Void, Never>?
     private var fallbackController = FastMotionFallbackController()
     private var fastMotionFallback: Bool
+    private var maxDisplayHz: Int = 120
     private var generatedSinceSample = 0
     private var active = 0
     // Includes in-flight pairs, ordered completions and the current sink call.
@@ -70,6 +71,10 @@ actor VaelisPipelineRunner {
     func setFastMotionFallback(_ enabled: Bool) {
         fastMotionFallback = enabled
         fallbackController.reset()
+    }
+
+    func setMaxDisplayHz(_ hz: Int) {
+        maxDisplayHz = max(30, hz)
     }
 
     func run(pairLimit: Int? = nil, sink: @escaping Sink) async throws {
@@ -163,9 +168,11 @@ actor VaelisPipelineRunner {
             else if options.fastTransport { cadence = decision.mode == .fps30In60 ? .fps60Native : .unknown }
             else if options.mode == "uvc", options.fps <= 30.1, decision.mode == .fps60Native { cadence = .fps30In60 }
             else { cadence = decision.mode }
-            let activeMultiplier = options.multiplier(for: cadence)
+            let cappedTo60 = pairLimit == nil && maxDisplayHz < 119
+            let activeMultiplier: InterpolationMultiplier = (cappedTo60 && cadence == .fps30In60) ? .x2 : options.multiplier(for: cadence)
             let nativeHighRate = options.fastTransport && cadence == .unknown
-            let targetLimited = pairLimit == nil && options.suppressesLiveInterpolation(for: cadence)
+            let targetLimited = pairLimit == nil && (options.suppressesLiveInterpolation(for: cadence)
+                || (cappedTo60 && (cadence == .fps60Native || cadence == .fps40In120 || options.fastTransport)))
             let first = !nativeHighRate && !targetLimited && !decision.isSceneCut && decision.shouldInterpolate ? distinct : nil
             distinct = current
             if pairLimit != nil && (first == nil || decision.mode != options.cadence) { continue }

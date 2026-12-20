@@ -18,6 +18,9 @@ final class LiveApp: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var displayName = "Display"
     @Published var screenActiveHeadroom: Float = 1.0
     @Published var screenPotentialHeadroom: Float = 1.0
+    @Published var screenMaxFPS: Int = 120
+    @Published var screenSupportsEDR = true
+    @Published var isEDRFallbackToSDR = false
     @Published var showsCalibrationPattern = false {
         didSet { display?.showsCalibrationPattern = showsCalibrationPattern }
     }
@@ -188,12 +191,43 @@ final class LiveApp: NSObject, NSApplicationDelegate, ObservableObject {
 
     func refreshDisplayHeadroom() {
         guard let display else { return }
+        display.refreshScreenProfile()
+        syncPublishedDisplayState(from: display)
+    }
+
+    private func syncPublishedDisplayState(from display: Metal4DisplayPresenter) {
         let name = display.screenDisplayName
         let active = display.screenActiveEDRHeadroom
         let potential = display.screenPotentialEDRHeadroom
+        let maxFPS = display.screenMaxFPS
+        let supportsEDR = !display.screenProfile.hasScreen || display.screenProfile.supportsEDR
+        let fallback = display.isEDRFallbackToSDR
         if name != displayName { displayName = name }
         if abs(active - screenActiveHeadroom) > 0.02 { screenActiveHeadroom = active }
         if abs(potential - screenPotentialHeadroom) > 0.02 { screenPotentialHeadroom = potential }
+        if maxFPS != screenMaxFPS { screenMaxFPS = maxFPS }
+        if supportsEDR != screenSupportsEDR { screenSupportsEDR = supportsEDR }
+        if fallback != isEDRFallbackToSDR { isEDRFallbackToSDR = fallback }
+    }
+
+    private func effectiveDisplayHz(for cadence: CadenceMode) -> Int {
+        let requested = options.displayHz(for: cadence)
+        let cap = screenMaxFPS >= 119 ? 120 : 60
+        return min(requested, cap)
+    }
+
+    private func handleScreenProfileChanged(_ profile: DisplayScreenProfile) {
+        guard let display else { return }
+        syncPublishedDisplayState(from: display)
+        let effectiveRate = effectiveDisplayHz(for: cadence)
+        if effectiveRate != rate {
+            rate = effectiveRate
+            display.setRate(rate == 120 ? .hz120 : .hz60)
+        }
+        let maxHz = profile.maxFramesPerSecond
+        if let runner { Task { await runner.setMaxDisplayHz(maxHz) } }
+        syncTiming()
+        updateSourceDescription()
     }
 
     func applyXDRPreset(_ rec: XDRCalibrationRecommendation) {
@@ -214,7 +248,9 @@ final class LiveApp: NSObject, NSApplicationDelegate, ObservableObject {
             display?.close()
             display = view
             view.language = lang
+            view.onScreenProfileChanged = { [weak self] profile in self?.handleScreenProfileChanged(profile) }
             view.onCommand = { [weak self] in self?.handle($0) }
+            syncPublishedDisplayState(from: view)
             view.onRetryCapture = { [weak self] in
                 guard let self else { return }
                 self.refreshDevices()
@@ -358,7 +394,7 @@ final class LiveApp: NSObject, NSApplicationDelegate, ObservableObject {
             defer { snapshotTask = nil }
             do {
                 let url = try outputFile(in: URL.picturesDirectory.appending(path: "Vaelis"), prefix: "vaelis-",
-                                         suffix: display.colorSettings.edr.isEnabled ? "-hdr-pq.png" : ".png")
+                                         suffix: display.effectiveEDREnabled ? "-hdr-pq.png" : ".png")
                 let result = try await display.captureSnapshot(to: url, sdrNits: 400)
                 let label = "\(result.width)×\(result.height) " + (result.isHDRPQ ? "HDR PQ" : "SDR")
                 notice(lang.text("已保存 \(label) 截图：", "Saved \(label) snapshot: ") + url.path)
@@ -445,6 +481,13 @@ final class LiveApp: NSObject, NSApplicationDelegate, ObservableObject {
                     showsHUD: selected.hud, aspectRatio: CGSize(width: selected.width, height: selected.height),
                     persistsWindowFrame: true)
                 display = view
+                syncPublishedDisplayState(from: view)
+                let cappedInitialRate = effectiveDisplayHz(for: selected.cadence)
+                if cappedInitialRate != rate {
+                    rate = cappedInitialRate
+                    view.setRate(rate == 120 ? .hz120 : .hz60)
+                }
+                view.onScreenProfileChanged = { [weak self] profile in self?.handleScreenProfileChanged(profile) }
                 view.hudMaskRects = options.controls.customHUDRects
                 view.onHUDMasksChanged = { [weak self] rects in self?.changeMasks(rects) }
                 oldDisplay?.onError = nil
@@ -476,7 +519,7 @@ final class LiveApp: NSObject, NSApplicationDelegate, ObservableObject {
                         queueAgeMs: view.latestQueueAgeMs,
                         captureToPresentedMs: view.latestConfirmedPresentationLatencyMs,
                         pacingCounters: view.pacingCounters,
-                        edrEnabled: self.options.controls.color.edr.isEnabled,
+                        edrEnabled: view.effectiveEDREnabled,
                         splitEnabled: self.options.controls.split.isEnabled,
                         audioDelayMs: audio?.targetDelayMs,
                         audioCallbackFrames: audio.map { .init(input: $0.inputCallbackFrames, output: $0.outputCallbackFrames) },
@@ -498,6 +541,7 @@ final class LiveApp: NSObject, NSApplicationDelegate, ObservableObject {
                 let current = try await VaelisPipelineRunner(context: context, options: selected)
                 guard revision == generation, !Task.isCancelled else { return }
                 runner = current
+                await current.setMaxDisplayHz(view.screenMaxFPS)
                 await current.setFastMotionFallback(options.controls.fastMotionFallback)
                 await current.pipeline?.setHUDProtection(options.protection)
                 let estimator = await current.pipeline?.estimator
@@ -691,13 +735,16 @@ final class LiveApp: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     func syncTiming() {
+        let cappedTo60 = screenMaxFPS < 119
+        let screenSuppresses = cappedTo60 && (cadence == .fps60Native || cadence == .fps40In120 || options.fastTransport)
         let timing: AudioVideoTiming
-        if !options.controls.syncAudio || options.backend == .passthrough || options.suppressesLiveInterpolation(for: cadence) {
+        if !options.controls.syncAudio || options.backend == .passthrough ||
+           options.suppressesLiveInterpolation(for: cadence) || screenSuppresses {
             timing = .passthrough
         }
         else {
             timing = switch cadence {
-            case .fps30In60: options.multiplier == .x2 ? .fps30To60 : .fps30To120
+            case .fps30In60: (cappedTo60 || options.multiplier == .x2) ? .fps30To60 : .fps30To120
             case .fps40In120: .fps40To120
             case .fps60Native: .fps60To120
             case .unknown: .passthrough
@@ -773,8 +820,11 @@ final class LiveApp: NSObject, NSApplicationDelegate, ObservableObject {
         } else {
             compactAudio = lang.text("音频等待", "Audio wait")
         }
+        let screenNotice: String? = (options.displayHz(for: cadence) > effectiveDisplayHz(for: cadence))
+            ? lang.text("\(screenMaxFPS)Hz屏限速", "\(screenMaxFPS)Hz cap") : nil
         display?.hudContext = HUDContext(sourceName: sourceName, transportLabel: transportLabel,
                                          hudProtectionLabel: hudProtLabel, audioLabel: compactAudio,
+                                         screenNotice: screenNotice,
                                          isRecordingLog: options.controls.recordTelemetryLog)
     }
 
@@ -815,11 +865,12 @@ final class LiveApp: NSObject, NSApplicationDelegate, ObservableObject {
             confirmedPresentationMs = nil
             cadenceStartCaptureNS = batch.original.captureHostTimeNs
             cadence = batch.cadence
-            let requested = options.displayHz(for: cadence)
+            let requested = effectiveDisplayHz(for: cadence)
             if cadence != .unknown, requested != rate {
                 rate = requested
                 display.setRate(rate == 120 ? .hz120 : .hz60)
             }
+            updateSourceDescription()
         }
         updateTransportWarning(batch)
         let frame = batch.original

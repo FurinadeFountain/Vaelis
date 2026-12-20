@@ -271,6 +271,13 @@ struct VaelisSettingsView: View {
                     Text(lang.text("MetalFX 空间超分", "MetalFX Spatial")).tag(DisplayScalerMode.metalFX)
                     Text(lang.text("Lanczos3-AR 洁净光学缩放（4K→5K 无颗粒推荐）", "Lanczos3-AR Clean Optical (grain-free 4K→5K)")).tag(DisplayScalerMode.lanczos3AR)
                 }
+                Picker(lang.text("画面比例缩放", "Aspect scaling"), selection: live(\.controls.color.scaleMode, then: app.applyDisplayControls)) {
+                    Text(lang.text("适应屏幕（保留黑边，无拉伸）", "Fit (letterbox / pillarbox)")).tag(DisplayScaleMode.fit)
+                    Text(lang.text("铺满屏幕（等比裁切，无拉伸）", "Fill (aspect-preserving crop)")).tag(DisplayScaleMode.fill)
+                }
+                Text(lang.text("在非 16:9 屏幕（如 iPad 4:3、MacBook 16:10 或自定义虚拟屏）全屏或平铺时保持原生比例不变形。",
+                               "Preserves exact source proportions on non-16:9 displays (iPad 4:3, MacBook 16:10, virtual screens)."))
+                    .font(.caption).foregroundStyle(.secondary)
                 HStack {
                     Text(lang.text("纯亮度防振铃锐化", "Luma anti-ringing sharpen"))
                     Slider(value: live(\.controls.color.casStrength, then: app.applyDisplayControls), in: 0...0.6)
@@ -291,8 +298,13 @@ struct VaelisSettingsView: View {
                 Text(app.rangeHint).font(.caption).foregroundStyle(.secondary)
                 Picker(lang.text("输出色域", "Output color space"), selection: live(\.controls.color.colorSpace, then: app.applyDisplayControls)) {
                     ForEach(DisplayColorSpace.allCases, id: \.self) { Text($0.label).tag($0) }
-                }.disabled(app.options.controls.color.edr.isEnabled)
+                }.disabled(app.options.controls.color.edr.isEnabled && !app.isEDRFallbackToSDR)
                 Toggle(lang.text("EDR 自动 HDR 高光扩展 (XDR)", EDRSettings.label), isOn: live(\.controls.color.edr.isEnabled, then: app.applyDisplayControls))
+                Picker(lang.text("EDR 跨屏策略", "EDR multi-display policy"), selection: live(\.controls.color.edr.policy, then: app.applyDisplayControls)) {
+                    Text(lang.text("自动按屏匹配（非 XDR/随行屏自动回落 SDR）", "Auto per screen (fallback to SDR on non-EDR displays)")).tag(EDRDisplayPolicy.auto)
+                    Text(lang.text("强制 SDR（屏蔽虚拟屏异常 HDR）", "Force SDR (bypass virtual display HDR)")).tag(EDRDisplayPolicy.forceSDR)
+                    Text(lang.text("强制 EDR（即使屏幕上报 SDR）", "Force EDR (override display capability)")).tag(EDRDisplayPolicy.forceEDR)
+                }.disabled(!app.options.controls.color.edr.isEnabled)
                 HStack {
                     Text(lang.text("XDR 高光增益", "Highlight boost"))
                     Slider(value: live(\.controls.color.edr.highlightBoost, then: app.applyDisplayControls), in: 1...4.0)
@@ -300,7 +312,7 @@ struct VaelisSettingsView: View {
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                         .frame(width: 36, alignment: .trailing)
-                }.disabled(!app.options.controls.color.edr.isEnabled)
+                }.disabled(!app.options.controls.color.edr.isEnabled || app.options.controls.color.edr.policy == .forceSDR)
                 HStack {
                     Text(lang.text("P3 广色域延展", "P3 gamut vibrance"))
                     Slider(value: live(\.controls.color.edr.gamutVibrance, then: app.applyDisplayControls), in: 0...0.5)
@@ -308,7 +320,35 @@ struct VaelisSettingsView: View {
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                         .frame(width: 36, alignment: .trailing)
-                }.disabled(!app.options.controls.color.edr.isEnabled)
+                }.disabled(!app.options.controls.color.edr.isEnabled || app.options.controls.color.edr.policy == .forceSDR)
+                Toggle(lang.text("手动封顶 EDR 余量（适配 OpenDisplay 等虚拟 HDR 屏）",
+                                 "Manual EDR headroom cap (for virtual HDR displays)"),
+                       isOn: Binding(
+                        get: { app.options.controls.color.edr.maxHeadroomOverride != nil },
+                        set: { enabled in
+                            app.options.controls.color.edr.maxHeadroomOverride = enabled ? max(1.6, min(2.5, app.screenActiveHeadroom)) : nil
+                            app.applyDisplayControls()
+                            app.save()
+                        }
+                       ))
+                    .disabled(!app.options.controls.color.edr.isEnabled || app.options.controls.color.edr.policy == .forceSDR)
+                if let override = app.options.controls.color.edr.maxHeadroomOverride {
+                    HStack {
+                        Text(lang.text("余量上限覆盖", "Headroom cap"))
+                        Slider(value: Binding(
+                            get: { override },
+                            set: {
+                                app.options.controls.color.edr.maxHeadroomOverride = $0
+                                app.applyDisplayControls()
+                                app.save()
+                            }
+                        ), in: 1.2...4.0)
+                        Text(String(format: "%.1f×", override))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .frame(width: 36, alignment: .trailing)
+                    }.disabled(!app.options.controls.color.edr.isEnabled || app.options.controls.color.edr.policy == .forceSDR)
+                }
                 Text(lang.text("仅作用于 EDR 拐点以上的高光。默认 0% 保留原色；想让高光更鲜艳，可试 12%。",
                                "Only affects highlights above the EDR knee. Use 0% (default) for accuracy or try 12% for richer highlights."))
                     .font(.caption)
@@ -318,10 +358,10 @@ struct VaelisSettingsView: View {
                     HStack {
                         Label(
                             lang.text(
-                                String(format: "%@ · 当前可用余量 %.2f×（面板上限 %.1f×）",
-                                       app.displayName, app.screenActiveHeadroom, app.screenPotentialHeadroom),
-                                String(format: "%@ · Active headroom %.2f× (max %.1f×)",
-                                       app.displayName, app.screenActiveHeadroom, app.screenPotentialHeadroom)
+                                String(format: "%@ · %d Hz · 当前可用余量 %.2f×（面板上限 %.1f×）",
+                                       app.displayName, app.screenMaxFPS, app.screenActiveHeadroom, app.screenPotentialHeadroom),
+                                String(format: "%@ · %d Hz · Active headroom %.2f× (max %.1f×)",
+                                       app.displayName, app.screenMaxFPS, app.screenActiveHeadroom, app.screenPotentialHeadroom)
                             ),
                             systemImage: "sun.max.trianglebadge.exclamationmark"
                         )
@@ -340,7 +380,12 @@ struct VaelisSettingsView: View {
                         }
                         .controlSize(.small)
                     }
-                    if app.screenActiveHeadroom < 1.3 {
+                    if app.isEDRFallbackToSDR {
+                        Text(lang.text("当前屏幕（\(app.displayName)）不支持原生 EDR 或已设为强制 SDR，已自动切回纯净 SDR 输出以避免灰屏与色偏；移回 XDR 屏幕后自动恢复。",
+                                       "Current display (\(app.displayName)) does not expose native EDR or is forced to SDR. Output fell back cleanly to SDR and will resume automatically on an XDR display."))
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                    } else if app.screenActiveHeadroom < 1.3 {
                         Text(lang.text("当前系统亮度接近满格，EDR 可用余量较低；将显示器亮度调至 50%–75% 可释放更高高光空间。",
                                        "Display brightness is near max, leaving little EDR headroom. Lowering brightness to 50%–75% unlocks more highlight range."))
                             .font(.caption2)

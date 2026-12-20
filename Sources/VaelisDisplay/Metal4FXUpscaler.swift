@@ -162,7 +162,7 @@ final class DisplayRenderSlot {
         return scaler
     }
 
-    private func spatialScaler(input: any MTLTexture, output: any MTLTexture) throws -> any MTL4FXSpatialScaler {
+    private func spatialScaler(input: any MTLTexture, output: any MTLTexture) -> (any MTL4FXSpatialScaler)? {
         if let previous = scalers.values.first,
            previous.inputWidth != input.width || previous.inputHeight != input.height ||
            previous.outputWidth != output.width || previous.outputHeight != output.height {
@@ -179,7 +179,7 @@ final class DisplayRenderSlot {
         descriptor.outputTextureFormat = output.pixelFormat
         descriptor.colorProcessingMode = .perceptual
         guard let newScaler = descriptor.makeSpatialScaler(device: context.device, compiler: context.compiler) else {
-            throw VaelisError.metal4SetupFailed("MTL4FXSpatialScaler \(input.width)x\(input.height) [\(input.pixelFormat.rawValue)] -> \(output.width)x\(output.height) [\(output.pixelFormat.rawValue)] on \(context.device.name)")
+            return nil
         }
         scalers[formats] = newScaler
         scalerBuildCount += 1
@@ -207,10 +207,15 @@ final class DisplayRenderSlot {
                 scratch = input
             }
         }
-        let usesLanczos = !direct && options.color.scalerMode == .lanczos3AR
-        let fuseLanczosComposite = usesLanczos && options.isNeeded && options.color.casStrength == 0
-            && !options.split.isEnabled && !options.calibrationPattern
-        let separateComposite = options.isNeeded && !fuseLanczosComposite
+        let heavyMinify = !direct && (frame.width > output.width * 2 || frame.height > output.height * 2)
+        var usesLanczos = !direct && (options.color.scalerMode == .lanczos3AR || heavyMinify)
+        var metalFXFallback = false
+        let fuseLanczosCompositeCandidate = {
+            usesLanczos && options.isNeeded && options.color.casStrength == 0
+                && !options.split.isEnabled && !options.calibrationPattern
+        }
+        var fuseLanczosComposite = fuseLanczosCompositeCandidate()
+        var separateComposite = options.isNeeded && !fuseLanczosComposite
         var scaleTarget = output
         if separateComposite && !direct {
             scaleTarget = try reusableTexture(drawableStaging, width: output.width, height: output.height,
@@ -220,8 +225,24 @@ final class DisplayRenderSlot {
             // Release a previous split/CAS surface on return to direct output.
             drawableStaging = nil
         }
+        var activeScaler: (any MTL4FXSpatialScaler)? = nil
+        if !direct && !usesLanczos {
+            if let scaler = spatialScaler(input: input, output: scaleTarget) {
+                activeScaler = scaler
+            } else {
+                // MetalFX Spatial does not support all downscale ratios/geometries (e.g. small external screens).
+                // Route explicitly to anti-aliased Lanczos3-AR Minify rather than aborting display presentation.
+                usesLanczos = true
+                metalFXFallback = true
+                fuseLanczosComposite = fuseLanczosCompositeCandidate()
+                separateComposite = options.isNeeded && !fuseLanczosComposite
+                if fuseLanczosComposite {
+                    scaleTarget = output
+                    drawableStaging = nil
+                }
+            }
+        }
         let activeLanczos = usesLanczos ? try lanczosScaler() : nil
-        let activeScaler = direct || usesLanczos ? nil : try spatialScaler(input: input, output: scaleTarget)
         defer {
             activeScaler?.colorTexture = nil
             activeScaler?.outputTexture = nil
@@ -296,7 +317,9 @@ final class DisplayRenderSlot {
 
         let name = usesLanczos ? "Lanczos3-AR" : "MTL4FXSpatialScaler"
         let path = direct ? "Direct1:1" : "\(name)(\(frame.width)x\(frame.height)->\(output.width)x\(output.height))"
-        let activePath = lanczosPass?.minify == true ? path + "+Minify" : path
+        var activePath = lanczosPass?.minify == true ? path + "+Minify" : path
+        if metalFXFallback { activePath += "+MetalFXFallback" }
+        else if heavyMinify && options.color.scalerMode == .metalFX { activePath += "+AutoDownscale" }
         let pathLabel: String
         if fuseLanczosComposite { pathLabel = activePath + "+FusedComposite" }
         else if separateComposite { pathLabel = activePath + "+DisplayComposite" }
