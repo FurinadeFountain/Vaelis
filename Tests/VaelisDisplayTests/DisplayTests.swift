@@ -1641,3 +1641,116 @@ private func lanczosReference(_ position: Double, ratio: Double, _ at: (Int) -> 
     pacer.didPresent(state, isGenerated: false, at: 100.015)
     #expect(latencyCallbacks == 1 && pacer.latestConfirmedPresentationLatencyMs != nil)
 }
+
+@MainActor @Test func fullScreenLifecycleRestoresButtonsResponderAndGuardsInput() throws {
+    let presenter = try Metal4DisplayPresenter(context: Metal4Context(), showsWindow: false)
+    defer { presenter.close() }
+    let viewport = try #require(presenter.window.contentView?.subviews.compactMap { $0 as? MetalViewport }.first)
+    presenter.window.contentView?.layoutSubtreeIfNeeded()
+
+    func allTrafficLightsEnabled() -> Bool {
+        [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].allSatisfy { type in
+            guard let button = presenter.window.standardWindowButton(type) else { return false }
+            return button.isEnabled && button.alphaValue > 0
+        }
+    }
+
+    var commands: [DisplayCommand] = []
+    presenter.onCommand = { commands.append($0) }
+
+    // Simulate traffic-light buttons left faded out before entering fullscreen.
+    for type in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+        presenter.window.standardWindowButton(type)?.alphaValue = 0
+    }
+    #expect(!allTrafficLightsEnabled())
+
+    // Entering fullscreen restores traffic-light buttons, unlocks aspect ratio, and guards re-entrant toggles.
+    presenter.windowWillEnterFullScreen(Notification(name: NSWindow.willEnterFullScreenNotification))
+    #expect(presenter.fullScreenState == .entering)
+    #expect(presenter.window.contentAspectRatio == .zero)
+    #expect(allTrafficLightsEnabled())
+
+    // Re-entrant toggleFullscreen during transition is ignored.
+    presenter.perform(.toggleFullscreen)
+    #expect(commands.isEmpty)
+
+    presenter.windowDidEnterFullScreen(Notification(name: NSWindow.didEnterFullScreenNotification))
+    #expect(presenter.fullScreenState == .fullScreen)
+    #expect(presenter.window.firstResponder === viewport)
+
+    // Going idle while fullscreen must never fade or disable system fullscreen titlebar buttons.
+    viewport.controlsIdle()
+    #expect(allTrafficLightsEnabled())
+
+    // Escape exits fullscreen when not editing HUD masks, and stays scoped to mask editor when editing.
+    let esc = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                            timestamp: 0, windowNumber: presenter.window.windowNumber,
+                                            context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+                                            isARepeat: false, keyCode: 53))
+    presenter.perform(.toggleHUDMaskEditor)
+    viewport.keyDown(with: esc)
+    #expect(!presenter.isEditingHUDMasks)
+    #expect(commands == [.toggleHUDMaskEditor, .toggleHUDMaskEditor])
+
+    let originalCommand = viewport.command
+    var intercepted: [DisplayCommand] = []
+    viewport.command = { intercepted.append($0) }
+    viewport.keyDown(with: esc)
+    #expect(intercepted == [.toggleFullscreen])
+    viewport.command = originalCommand
+
+    commands.removeAll()
+    // Simulate firstResponder falling back to the window itself; ViewportWindow forwards shortcuts and restores focus.
+    presenter.window.makeFirstResponder(presenter.window)
+    #expect(presenter.window.firstResponder !== viewport)
+    let hudKey = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                               timestamp: 0, windowNumber: presenter.window.windowNumber,
+                                               context: nil, characters: "h", charactersIgnoringModifiers: "h",
+                                               isARepeat: false, keyCode: 4))
+    presenter.window.keyDown(with: hudKey)
+    #expect(commands == [.toggleHUD])
+    #expect(presenter.window.firstResponder === viewport)
+
+    // Start exiting fullscreen, verify failure recovery back to fullscreen, then clean exit.
+    presenter.windowWillExitFullScreen(Notification(name: NSWindow.willExitFullScreenNotification))
+    #expect(presenter.fullScreenState == .exiting)
+    presenter.windowDidFailToExitFullScreen(presenter.window)
+    #expect(presenter.fullScreenState == .fullScreen)
+
+    presenter.windowWillExitFullScreen(Notification(name: NSWindow.willExitFullScreenNotification))
+    presenter.window.makeFirstResponder(presenter.window)
+    presenter.windowDidExitFullScreen(Notification(name: NSWindow.didExitFullScreenNotification))
+    #expect(presenter.fullScreenState == .windowed)
+    #expect(presenter.window.contentAspectRatio == CGSize(width: 16, height: 9))
+    #expect(presenter.window.firstResponder === viewport)
+    #expect(allTrafficLightsEnabled())
+
+    // Window drag is allowed on single-click in video area, blocked on double-click or over traffic-light buttons.
+    let centerClick = try #require(NSEvent.mouseEvent(with: .leftMouseDown,
+        location: CGPoint(x: viewport.bounds.midX, y: viewport.bounds.midY),
+        modifierFlags: [], timestamp: 0, windowNumber: presenter.window.windowNumber,
+        context: nil, eventNumber: 1, clickCount: 1, pressure: 0))
+    let doubleClick = try #require(NSEvent.mouseEvent(with: .leftMouseDown,
+        location: CGPoint(x: viewport.bounds.midX, y: viewport.bounds.midY),
+        modifierFlags: [], timestamp: 0, windowNumber: presenter.window.windowNumber,
+        context: nil, eventNumber: 2, clickCount: 2, pressure: 0))
+    #expect(viewport.shouldPerformWindowDrag(for: centerClick))
+    #expect(!viewport.shouldPerformWindowDrag(for: doubleClick))
+
+    let closeButton = try #require(presenter.window.standardWindowButton(.closeButton))
+    let closeRect = closeButton.convert(closeButton.bounds, to: nil)
+    let closeClick = try #require(NSEvent.mouseEvent(with: .leftMouseDown,
+        location: CGPoint(x: closeRect.midX, y: closeRect.midY),
+        modifierFlags: [], timestamp: 0, windowNumber: presenter.window.windowNumber,
+        context: nil, eventNumber: 3, clickCount: 1, pressure: 0))
+    #expect(!viewport.shouldPerformWindowDrag(for: closeClick))
+
+    // Unfocused windows keep traffic-light buttons enabled even after controls go idle.
+    for type in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+        presenter.window.standardWindowButton(type)?.alphaValue = 0
+    }
+    NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: presenter.window)
+    #expect(allTrafficLightsEnabled())
+    viewport.controlsIdle()
+    #expect(allTrafficLightsEnabled())
+}

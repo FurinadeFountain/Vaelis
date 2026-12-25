@@ -10,6 +10,7 @@ public enum DisplayCommand: Sendable, Equatable {
 @MainActor
 final class ViewportWindow: NSWindow {
     var command: ((DisplayCommand) -> Void)?
+    weak var keyFallbackTarget: MetalViewport?
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection([.control, .option, .shift, .command])
@@ -18,5 +19,13 @@ final class ViewportWindow: NSWindow {
             return true
         }
         return super.performKeyEquivalent(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if let target = keyFallbackTarget, target.handleShortcutKey(event) {
+            makeFirstResponder(target)
+            return
+        }
+        super.keyDown(with: event)
     }
 }

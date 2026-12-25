@@ -83,6 +83,8 @@ final class MetalViewport: NSView {
     private var tracking: NSTrackingArea?
     private var draggingDivider = false
     private var controlsShown = false
+    private var isFullScreen = false
+    private var isFullScreenTransitioning = false
 
     init(size: CGSize, context: Metal4Context, aspectRatio: CGSize? = nil) {
         self.aspectRatio = aspectRatio
@@ -164,15 +166,23 @@ final class MetalViewport: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
-        guard event.modifierFlags.intersection([.control, .option, .command]).isEmpty,
-              let key = event.charactersIgnoringModifiers?.lowercased() else { super.keyDown(with: event); return }
+        if !handleShortcutKey(event) { super.keyDown(with: event) }
+    }
+
+    @discardableResult
+    func handleShortcutKey(_ event: NSEvent) -> Bool {
+        guard event.modifierFlags.intersection([.control, .option, .command]).isEmpty else { return false }
         if isEditingHUDMasks {
             switch event.keyCode {
-            case 53: command?(.toggleHUDMaskEditor); return
-            case 51, 117: maskOverlay.removeSelection(); return
+            case 53: command?(.toggleHUDMaskEditor); return true
+            case 51, 117: maskOverlay.removeSelection(); return true
             default: break
             }
+        } else if event.keyCode == 53, isFullScreen || window?.styleMask.contains(.fullScreen) == true {
+            if !event.isARepeat { command?(.toggleFullscreen) }
+            return true
         }
+        guard let key = event.charactersIgnoringModifiers?.lowercased() else { return false }
         let action: DisplayCommand
         switch key {
         case "h": action = .toggleHUD
@@ -186,9 +196,10 @@ final class MetalViewport: NSView {
         case ",": action = .showSettings
         case "[": action = .moveDividerLeft
         case "]": action = .moveDividerRight
-        default: super.keyDown(with: event); return
+        default: return false
         }
         if !event.isARepeat || action == .moveDividerLeft || action == .moveDividerRight { command?(action) }
+        return true
     }
 
     func configure(color: DisplayColorSettings, requestedEDR: Bool? = nil) {
@@ -438,7 +449,7 @@ final class MetalViewport: NSView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeInKeyWindow, .mouseMoved, .mouseEnteredAndExited],
+        let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeAlways, .mouseMoved, .mouseEnteredAndExited],
                                   owner: self, userInfo: nil)
         addTrackingArea(area)
         tracking = area
@@ -455,14 +466,58 @@ final class MetalViewport: NSView {
         }
     }
     override var mouseDownCanMoveWindow: Bool { false }
+
+    func cancelInteractiveGestures() {
+        draggingDivider = false
+        window?.isMovableByWindowBackground = true
+    }
+
+    func setFullScreenState(active: Bool, transitioning: Bool) {
+        isFullScreen = active
+        isFullScreenTransitioning = transitioning
+        cancelInteractiveGestures()
+        restoreCursor()
+        if transitioning {
+            hideTask?.cancel()
+            hideTask = nil
+        }
+        // Never leave standard window buttons hidden or disabled across fullscreen transitions.
+        restoreStandardWindowButtonsImmediately()
+        if !active && !transitioning {
+            controlsShown = false
+            touchControls()
+        }
+    }
+
+    func isPointInTitlebarButtonArea(_ locationInWindow: CGPoint) -> Bool {
+        guard let window else { return false }
+        var union = CGRect.null
+        for type in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            guard let button = window.standardWindowButton(type) else { continue }
+            let rect = button.convert(button.bounds, to: nil)
+            union = union.union(rect)
+        }
+        guard !union.isNull else { return false }
+        return union.insetBy(dx: -8, dy: -8).contains(locationInWindow)
+    }
+
+    func shouldPerformWindowDrag(for event: NSEvent) -> Bool {
+        guard !isFullScreen, !isFullScreenTransitioning,
+              window?.styleMask.contains(.fullScreen) == false,
+              event.type == .leftMouseDown,
+              event.clickCount == 1,
+              !isPointInTitlebarButtonArea(event.locationInWindow) else { return false }
+        return true
+    }
+
     override func mouseDown(with event: NSEvent) {
         touchControls()
         window?.makeFirstResponder(self)
         if split.isEnabled && abs(convert(event.locationInWindow, from: nil).x - dividerX) <= 10 {
             draggingDivider = true
             window?.isMovableByWindowBackground = false
-        } else {
-            if window?.styleMask.contains(.fullScreen) == false { window?.performDrag(with: event) }
+        } else if shouldPerformWindowDrag(for: event) {
+            window?.performDrag(with: event)
         }
     }
     override func mouseDragged(with event: NSEvent) {
@@ -473,8 +528,7 @@ final class MetalViewport: NSView {
         touchControls()
     }
     override func mouseUp(with event: NSEvent) {
-        draggingDivider = false
-        window?.isMovableByWindowBackground = true
+        cancelInteractiveGestures()
         touchControls()
     }
     override func mouseExited(with event: NSEvent) { restoreCursor() }
@@ -502,10 +556,12 @@ final class MetalViewport: NSView {
         hidCursor = false
     }
 
-    private func controlsIdle() {
+    func controlsIdle() {
         if let window, window.isKeyWindow {
-            let mouse = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+            let mouseInWindow = window.mouseLocationOutsideOfEventStream
+            let mouse = convert(mouseInWindow, from: nil)
             if !pill.isHidden && pill.frame.contains(mouse) { return }
+            if managesStandardWindowButtons && isPointInTitlebarButtonArea(mouseInWindow) { return }
             if statusCard.isHidden && !draggingDivider && !isEditingHUDMasks && bounds.contains(mouse) {
                 NSCursor.setHiddenUntilMouseMoves(true)
                 hidCursor = true
@@ -516,25 +572,81 @@ final class MetalViewport: NSView {
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         restoreCursor()
+        cancelInteractiveGestures()
         let center = NotificationCenter.default
-        if let window { center.removeObserver(self, name: NSWindow.didResignKeyNotification, object: window) }
+        if let window {
+            center.removeObserver(self, name: NSWindow.didResignKeyNotification, object: window)
+            center.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: window)
+        }
         if let newWindow {
             center.addObserver(self, selector: #selector(resignedKey(_:)), name: NSWindow.didResignKeyNotification, object: newWindow)
+            center.addObserver(self, selector: #selector(becameKey(_:)), name: NSWindow.didBecomeKeyNotification, object: newWindow)
         }
         super.viewWillMove(toWindow: newWindow)
     }
 
-    @objc private func resignedKey(_ notification: Notification) { restoreCursor() }
+    @objc private func resignedKey(_ notification: Notification) {
+        restoreCursor()
+        cancelInteractiveGestures()
+        // Keep traffic-light buttons visible & enabled whenever the window is unfocused.
+        restoreStandardWindowButtonsImmediately()
+    }
+
+    @objc private func becameKey(_ notification: Notification) {
+        if !isFullScreen && !isFullScreenTransitioning {
+            touchControls()
+        }
+    }
+
+    private var managesStandardWindowButtons: Bool {
+        guard !isFullScreen, !isFullScreenTransitioning,
+              let window, !window.styleMask.contains(.fullScreen) else { return false }
+        return true
+    }
+
+    private func restoreStandardWindowButtonsImmediately() {
+        guard let window else { return }
+        for type in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            window.standardWindowButton(type)?.alphaValue = 1
+        }
+    }
 
     private func setControlsShown(_ visible: Bool) {
-        guard controlsShown != visible else { return }
+        let shouldHideWindowButtons = !visible && managesStandardWindowButtons && (window?.isKeyWindow == true)
+        if !shouldHideWindowButtons && (!visible || !managesStandardWindowButtons) {
+            restoreStandardWindowButtonsImmediately()
+        }
+        guard controlsShown != visible else {
+            if visible && managesStandardWindowButtons {
+                for type in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+                    if let button = window?.standardWindowButton(type), button.alphaValue == 0 {
+                        button.alphaValue = 1
+                    }
+                }
+            }
+            return
+        }
         controlsShown = visible
-        if visible { pill.isHidden = false }
+        if visible {
+            pill.isHidden = false
+            // Raise traffic-light buttons above zero synchronously so macOS immediately
+            // restores isEnabled before the fade-in animation completes.
+            if managesStandardWindowButtons {
+                for type in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+                    if let button = window?.standardWindowButton(type), button.alphaValue == 0 {
+                        button.alphaValue = 0.01
+                    }
+                }
+            }
+        }
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.18
             pill.animator().alphaValue = visible ? 1 : 0
-            for type in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
-                window?.standardWindowButton(type)?.animator().alphaValue = visible ? 1 : 0
+            if managesStandardWindowButtons {
+                let targetAlpha: CGFloat = shouldHideWindowButtons ? 0 : 1
+                for type in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+                    window?.standardWindowButton(type)?.animator().alphaValue = targetAlpha
+                }
             }
         } completionHandler: { [weak self] in
             Task { @MainActor in

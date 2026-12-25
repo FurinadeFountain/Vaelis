@@ -37,9 +37,15 @@ public final class Metal4DisplayPresenter: NSObject, DisplayPresenter, NSWindowD
     private let context: Metal4Context
     let pacer: DisplayLinkPacer
     private let logger = Logger(subsystem: "Vaelis", category: "Display")
+    enum FullScreenState: Equatable {
+        case windowed, entering, fullScreen, exiting
+        var isTransitioning: Bool { self == .entering || self == .exiting }
+        var isActiveOrTransitioning: Bool { self != .windowed }
+    }
+
     private let aspectRatio: CGSize?
     private let framePersistenceKey: String?
-    private var enteringFullscreen = false
+    private(set) var fullScreenState: FullScreenState = .windowed
     private var fittingWindow = false
     private var screenParamsObserver: NSObjectProtocol?
     private var appliedPixelFormat: MTLPixelFormat = .bgra8Unorm
@@ -195,6 +201,7 @@ public final class Metal4DisplayPresenter: NSObject, DisplayPresenter, NSWindowD
         viewport.moveDivider = { [weak self] x in self?.perform(.setDivider(x)) }
         viewport.command = { [weak self] in self?.perform($0) }
         nativeWindow.command = viewport.command
+        nativeWindow.keyFallbackTarget = viewport
         pacer.didRender = { [weak self] snapshot in self?.update(snapshot) }
         pacer.didFail = { [weak self] error in
             guard let self else { return }
@@ -246,26 +253,53 @@ public final class Metal4DisplayPresenter: NSObject, DisplayPresenter, NSWindowD
     }
     public func windowDidMove(_ notification: Notification) { persistFrame() }
     public func windowDidResize(_ notification: Notification) { persistFrame() }
+    public func focusViewport() {
+        window.makeFirstResponder(viewport)
+        if window.isVisible { window.makeKeyAndOrderFront(nil) }
+    }
+
     public func windowWillEnterFullScreen(_ notification: Notification) {
         persistFrame()
-        enteringFullscreen = true
+        fullScreenState = .entering
+        viewport.setFullScreenState(active: false, transitioning: true)
         // Unlock window aspect ratio so non-16:9 displays (iPad 4:3, MacBook 16:10, OpenDisplay)
         // expand the black canvas edge-to-edge while MetalViewport preserves exact source ratio.
         window.contentAspectRatio = .zero
+        pacer.notifyScreenTransition()
+    }
+    public func windowDidEnterFullScreen(_ notification: Notification) {
+        fullScreenState = .fullScreen
+        viewport.setFullScreenState(active: true, transitioning: false)
+        handleScreenEnvironmentChange(fitWindow: false)
+        window.makeFirstResponder(viewport)
     }
     public func window(_ window: NSWindow, willUseFullScreenContentSize proposedSize: NSSize) -> NSSize {
         proposedSize
     }
+    public func windowWillExitFullScreen(_ notification: Notification) {
+        fullScreenState = .exiting
+        viewport.setFullScreenState(active: true, transitioning: true)
+        pacer.notifyScreenTransition()
+    }
     public func windowDidExitFullScreen(_ notification: Notification) {
-        enteringFullscreen = false
+        fullScreenState = .windowed
         if let aspectRatio { window.contentAspectRatio = aspectRatio }
-        fitWindowToCurrentScreenIfNeeded()
-        viewport.updateSurface()
+        // Refresh the live screen profile before fitting so desktop visibleFrame is current.
+        handleScreenEnvironmentChange(fitWindow: true)
+        viewport.setFullScreenState(active: false, transitioning: false)
+        focusViewport()
         persistFrame()
     }
     public func windowDidFailToEnterFullScreen(_ window: NSWindow) {
-        enteringFullscreen = false
+        fullScreenState = .windowed
         if let aspectRatio { window.contentAspectRatio = aspectRatio }
+        viewport.setFullScreenState(active: false, transitioning: false)
+        focusViewport()
+    }
+    public func windowDidFailToExitFullScreen(_ window: NSWindow) {
+        fullScreenState = .fullScreen
+        viewport.setFullScreenState(active: true, transitioning: false)
+        window.makeFirstResponder(viewport)
     }
     public func windowDidChangeScreen(_ notification: Notification) {
         handleScreenEnvironmentChange(fitWindow: true)
@@ -338,7 +372,7 @@ public final class Metal4DisplayPresenter: NSObject, DisplayPresenter, NSWindowD
     }
 
     private func fitWindowToCurrentScreenIfNeeded() {
-        guard !fittingWindow, !enteringFullscreen, !window.styleMask.contains(.fullScreen),
+        guard !fittingWindow, !fullScreenState.isActiveOrTransitioning, !window.styleMask.contains(.fullScreen),
               screenProfile.hasScreen else { return }
         guard let fitted = DisplayScreenProfile.fittedWindowFrame(
             current: window.frame, visibleFrame: screenProfile.visibleFrame, aspectRatio: aspectRatio
@@ -349,7 +383,7 @@ public final class Metal4DisplayPresenter: NSObject, DisplayPresenter, NSWindowD
     }
 
     private func persistFrame() {
-        guard let framePersistenceKey, !fittingWindow, !enteringFullscreen, !window.styleMask.contains(.fullScreen) else { return }
+        guard let framePersistenceKey, !fittingWindow, !fullScreenState.isActiveOrTransitioning, !window.styleMask.contains(.fullScreen) else { return }
         UserDefaults.standard.set(window.frameDescriptor, forKey: framePersistenceKey)
     }
 
@@ -374,7 +408,9 @@ public final class Metal4DisplayPresenter: NSObject, DisplayPresenter, NSWindowD
             case .sRGB: colorSettings.colorSpace = .displayP3
             case .displayP3: colorSettings.colorSpace = .rec709
             }
-        case .toggleFullscreen: window.toggleFullScreen(nil)
+        case .toggleFullscreen:
+            guard !fullScreenState.isTransitioning else { return }
+            window.toggleFullScreen(nil)
         case .moveDividerLeft, .moveDividerRight:
             guard splitCompare.isEnabled else { return }
             setSplitCompare(.init(isEnabled: true, dividerPosition: splitCompare.dividerPosition +

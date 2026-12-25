@@ -278,13 +278,17 @@ final class LiveApp: NSObject, NSApplicationDelegate, ObservableObject {
                                  styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
             panel.title = lang.text("Vaelis 设置", "Vaelis Settings")
             panel.contentViewController = NSHostingController(rootView: VaelisSettingsView(app: self))
+            panel.collectionBehavior.formUnion([.fullScreenAuxiliary, .moveToActiveSpace])
             panel.isReleasedWhenClosed = false
             panel.center()
             settings = panel
             settingsCloseObserver = NotificationCenter.default.addObserver(
                 forName: NSWindow.willCloseNotification, object: panel, queue: .main
             ) { [weak self] _ in
-                Task { @MainActor in self?.showsCalibrationPattern = false }
+                Task { @MainActor in
+                    self?.showsCalibrationPattern = false
+                    self?.display?.focusViewport()
+                }
             }
         } else {
             settings?.title = lang.text("Vaelis 设置", "Vaelis Settings")
