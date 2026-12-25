@@ -1587,9 +1587,10 @@ private func lanczosReference(_ position: Double, ratio: Double, _ at: (Int) -> 
     #expect(viewport.metal.wantsExtendedDynamicRangeContent)
     #expect(viewport.metal.colorspace?.name == CGColorSpace.extendedLinearDisplayP3)
 
-    // Fullscreen unlocks NSWindow.contentAspectRatio for non-16:9 displays, then restores it on exit.
+    // Fullscreen unlocks NSWindow.contentAspectRatio via contentResizeIncrements=(1, 1), then restores it on exit.
     presenter.windowWillEnterFullScreen(Notification(name: NSWindow.willEnterFullScreenNotification))
     #expect(presenter.window.contentAspectRatio == .zero)
+    #expect(presenter.window.resizeIncrements == NSSize(width: 1, height: 1))
     presenter.windowDidExitFullScreen(Notification(name: NSWindow.didExitFullScreenNotification))
     #expect(presenter.window.contentAspectRatio == CGSize(width: 16, height: 9))
 }
@@ -1668,6 +1669,7 @@ private func lanczosReference(_ position: Double, ratio: Double, _ at: (Int) -> 
     presenter.windowWillEnterFullScreen(Notification(name: NSWindow.willEnterFullScreenNotification))
     #expect(presenter.fullScreenState == .entering)
     #expect(presenter.window.contentAspectRatio == .zero)
+    #expect(presenter.window.resizeIncrements == NSSize(width: 1, height: 1))
     #expect(allTrafficLightsEnabled())
 
     // Re-entrant toggleFullscreen during transition is ignored.

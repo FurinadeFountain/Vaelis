@@ -262,9 +262,10 @@ public final class Metal4DisplayPresenter: NSObject, DisplayPresenter, NSWindowD
         persistFrame()
         fullScreenState = .entering
         viewport.setFullScreenState(active: false, transitioning: true)
-        // Unlock window aspect ratio so non-16:9 displays (iPad 4:3, MacBook 16:10, OpenDisplay)
-        // expand the black canvas edge-to-edge while MetalViewport preserves exact source ratio.
-        window.contentAspectRatio = .zero
+        // Unlock window aspect ratio using contentResizeIncrements=(1, 1) — never
+        // contentAspectRatio = .zero, which leaves AppKit in aspect-ratio mode with a
+        // 0:0 ratio and throws NSInternalInconsistencyException (NaN frame) on exit.
+        window.contentResizeIncrements = NSSize(width: 1, height: 1)
         pacer.notifyScreenTransition()
     }
     public func windowDidEnterFullScreen(_ notification: Notification) {
